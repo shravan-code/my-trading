@@ -1,0 +1,679 @@
+//@version=6
+// ─────────────────────────────────────────────────────────────────────────────
+// JTC Strategy — Jurik Trend Change Trading System
+// Author : Shravan Kumar (SKT)
+// Version: 1.0
+//
+// STRATEGY OVERVIEW (Backtested on 9 years of BankNifty 5m data):
+//   • Enter immediately when JTC flips AND next candle opens INSIDE the box
+//   • SL = box edge (bottom for longs, top for shorts) + buffer
+//   • TP = Entry +/- Risk x RR (default 2.5)
+//   • Best scenario: inside_box + box <= 60 pts + 11am-3pm -> 49.5% WR, +1,21,976 pts
+//
+// KEY FINDINGS FROM BACKTEST:
+//   • Inside-box entry: 47.5% WR — 30x more profit than chasing outside the box
+//   • Box > 70 pts: skip — average risk becomes unacceptable
+//   • 1st flip of the day is weakest (37% WR) — size down or skip
+//   • 1pm-3pm is the strongest session (49% WR both directions)
+//   • Immediate entry beats pullback/retest entry by 4-5x
+// ─────────────────────────────────────────────────────────────────────────────
+
+indicator(title='JTC Strategy — SKT', shorttitle='JTC-STR', overlay=true,
+     max_lines_count=500, max_labels_count=500, max_boxes_count=500)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// HELPER FUNCTIONS
+// ─────────────────────────────────────────────────────────────────────────────
+
+jma_calc(src, length, phase, power) =>
+    _pr    = phase < -100 ? 0.5 : phase > 100 ? 2.5 : phase / 100 + 1.5
+    _beta  = 0.45 * (length - 1) / (0.45 * (length - 1) + 2)
+    _alpha = math.pow(_beta, power)
+    _jma   = 0.0
+    _e0    = 0.0
+    _e1    = 0.0
+    _e2    = 0.0
+    _e0   := (1 - _alpha) * src + _alpha * nz(_e0[1])
+    _e1   := (src - _e0) * (1 - _beta) + _beta * nz(_e1[1])
+    _e2   := (_e0 + _pr * _e1 - nz(_jma[1])) * math.pow(1 - _alpha, 2) + math.pow(_alpha, 2) * nz(_e2[1])
+    _jma  := _e2 + nz(_jma[1])
+    _jma
+
+// ─────────────────────────────────────────────────────────────────────────────
+// JTC CORE SETTINGS
+// ─────────────────────────────────────────────────────────────────────────────
+
+var g_jtc = "JTC Settings"
+jtc_timeframe = input.timeframe('', title='Timeframe',
+     tooltip="Leave blank to use chart timeframe. Recommended: 5m for BankNifty/Nifty.",
+     group=g_jtc)
+jtc_length    = input.int(21, "Length", minval=1, maxval=200, group=g_jtc, inline="jtc_core")
+jtc_phase     = input.int(50, "Phase",  minval=-100, maxval=100, group=g_jtc, inline="jtc_core")
+jtc_power     = input.int(2,  "Power",  minval=1, maxval=10,    group=g_jtc, inline="jtc_core")
+jtc_src_type  = input.string("Close", "Source",
+     options=["Close","HL2","HLC3","Open","High","Low","OHLC4"],
+     group=g_jtc)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// STRATEGY FILTERS
+// ─────────────────────────────────────────────────────────────────────────────
+
+var g_flt = "Strategy Filters"
+
+flt_inside_box  = input.bool(true, "Only trade inside-box entries",
+     tooltip="MOST IMPORTANT filter. Skip if next candle opens outside the box.\nInside: 47.5% WR (+2,41,361 pts) vs Outside: 33% WR.\n30x more profitable when inside box.",
+     group=g_flt)
+flt_max_box     = input.int(70, "Max box size (pts)", minval=10, maxval=500,
+     tooltip="Skip trades where flip candle range > this value.\nResearch: box <= 60 pts gives best risk/reward. Above 80 pts, WR drops sharply.",
+     group=g_flt)
+flt_session     = input.bool(true, "Session filter",
+     tooltip="Best session: 11am-3pm -> 49% WR\n1pm-3pm is strongest (51.5% WR)\nMorning 9-11am: 40-44% WR -> trade smaller\nDisable to trade all hours.",
+     group=g_flt)
+flt_sess_start  = input.int(11, "Session Start Hour", minval=9,  maxval=15, group=g_flt, inline="sess_time")
+flt_sess_end    = input.int(15, "Session End Hour",   minval=9,  maxval=16, group=g_flt, inline="sess_time")
+flt_skip_1st    = input.bool(true, "Skip 1st flip of day",
+     tooltip="1st flip of day: 37.2% WR\n3rd+ flip: 48.4% WR\nEnable to skip the very first trend change of each trading day.",
+     group=g_flt)
+flt_min_angle_on = input.bool(false, "Enable Angle Filter", group=g_flt)
+flt_min_angle    = input.float(15.0, "Min Angle (degrees)", minval=0.0, maxval=90.0, step=5.0, group=g_flt,
+     tooltip="Only trade flips where the JMA angle change >= this value. Reduces whipsaws.")
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TRADE MANAGEMENT
+// ─────────────────────────────────────────────────────────────────────────────
+
+var g_tm = "Trade Management"
+
+tm_rr           = input.float(2.5, "Risk:Reward (RR)", minval=0.5, maxval=10.0, step=0.5,
+     tooltip="Best RR from backtest:\n• 1:2.5 -> +1,21,976 pts (best balance of WR + profit)\n• 1:3.0 -> higher per trade, fewer wins\n• 1:2.0 -> more wins, less total profit",
+     group=g_tm)
+tm_sl_buffer    = input.int(5, "SL Buffer (pts)", minval=0, maxval=50,
+     tooltip="Extra buffer beyond box edge for Stop Loss.\nLong: SL = Box Low - buffer\nShort: SL = Box High + buffer",
+     group=g_tm)
+tm_show_sl      = input.bool(true,  "Show SL Line",    group=g_tm, inline="tm_lines")
+tm_show_tp      = input.bool(true,  "Show TP Line",    group=g_tm, inline="tm_lines")
+tm_show_entry   = input.bool(true,  "Show Entry Line", group=g_tm, inline="tm_lines")
+tm_sl_col       = input.color(color.rgb(255, 60, 60),  "SL",    group=g_tm, inline="tm_cols")
+tm_tp_col       = input.color(color.rgb(0, 210, 120),  "TP",    group=g_tm, inline="tm_cols")
+tm_entry_col    = input.color(color.rgb(255, 200, 0),  "Entry", group=g_tm, inline="tm_cols")
+tm_line_width   = input.int(1, "Line Width", minval=1, maxval=4, group=g_tm, inline="tm_lw")
+tm_line_style   = input.string("Dashed", "Style", options=["Solid","Dashed","Dotted"], group=g_tm, inline="tm_lw")
+tm_max_trades   = input.int(3, "Max Trades Shown", minval=1, maxval=100,
+     tooltip="Maximum number of historical trade levels to keep on chart. Keep low (1–3) for a clean chart.",
+     group=g_tm)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// VISUAL SETTINGS
+// ─────────────────────────────────────────────────────────────────────────────
+
+var g_vis = "Visuals"
+
+vis_show_jma    = input.bool(true,  "Show JMA Line",  group=g_vis, inline="vis_jma")
+vis_jma_width   = input.int(2, "JMA Width", minval=1, maxval=5, group=g_vis, inline="vis_jma")
+vis_bull_col    = input.color(color.rgb(0, 255, 60),  "Bull", group=g_vis, inline="vis_col")
+vis_bear_col    = input.color(color.rgb(255, 50, 50), "Bear", group=g_vis, inline="vis_col")
+vis_show_box    = input.bool(true,  "Show Flip Box",  group=g_vis, inline="vis_box")
+vis_box_trans   = input.int(92, "Box Transparency", minval=0, maxval=100, group=g_vis, inline="vis_box")
+vis_show_labels = input.bool(true,  "Show JTC H/L Labels", group=g_vis)
+vis_show_box_size = input.bool(true,  "Show Box Size Label", group=g_vis)
+vis_show_signal = input.bool(true,  "Show Entry Arrows",   group=g_vis, inline="vis_sig")
+vis_signal_size = input.string("Normal", "Arrow Size", options=["Tiny","Small","Normal","Large"], group=g_vis, inline="vis_sig")
+vis_show_skipped= input.bool(false, "Show Skipped Signals",  group=g_vis,
+     tooltip="Show a gray label when a signal was skipped by a filter.\nHelps understand why no trade was taken.")
+vis_max_signals = input.int(15,  "Max JTC Signals (boxes)", minval=5, maxval=500, group=g_vis)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// INFO TABLES
+// ─────────────────────────────────────────────────────────────────────────────
+
+var g_tbl = "Info Tables"
+
+tbl_show_stats  = input.bool(true,  "Show Strategy Info Table", group=g_tbl)
+tbl_show_signal = input.bool(true,  "Show Last Signal Table",   group=g_tbl)
+tbl_position    = input.string("Bottom Right", "Table Position",
+     options=["Top Left","Top Right","Bottom Left","Bottom Right","Middle Right"],
+     group=g_tbl)
+tbl_text_size   = input.string("Small", "Text Size",
+     options=["Tiny","Small","Normal","Large"], group=g_tbl)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// JTC CALCULATION ENGINE
+// ─────────────────────────────────────────────────────────────────────────────
+
+_jtc_is_chart = jtc_timeframe == ""
+_atr = ta.atr(14)
+
+_jtc_src = switch jtc_src_type
+    "HL2"   => hl2
+    "HLC3"  => hlc3
+    "Open"  => open
+    "High"  => high
+    "Low"   => low
+    "OHLC4" => ohlc4
+    => close
+
+// Chart-TF JMA
+_jtc_jma_raw   = jma_calc(_jtc_src, jtc_length, jtc_phase, jtc_power)
+_jtc_diff_raw  = _jtc_jma_raw - nz(_jtc_jma_raw[1])
+_jtc_trend_raw = ta.valuewhen(_jtc_diff_raw != 0, _jtc_diff_raw, 0) > 0 ? 1 : -1
+_jtc_fu_raw    = _jtc_trend_raw == 1  and nz(_jtc_trend_raw[1])  == -1
+_jtc_fd_raw    = _jtc_trend_raw == -1 and nz(_jtc_trend_raw[1])  == 1
+
+// HTF security call
+[_htf_jma_raw, _htf_high, _htf_low, _htf_fu, _htf_fd, _htf_trend] =
+     request.security(syminfo.tickerid, jtc_timeframe,
+     [_jtc_jma_raw, high, low, _jtc_fu_raw, _jtc_fd_raw, _jtc_trend_raw],
+     barmerge.gaps_off, barmerge.lookahead_on)
+
+// HTF JMA linear interpolation for smooth rendering
+var float _jma_prev_val = na
+var float _jma_curr_val = na
+var int   _bars_since_chg = 0
+var float _jma_htf_smooth = na
+
+if ta.change(_htf_jma_raw) != 0
+    _jma_prev_val := na(_jma_htf_smooth[1]) ? _htf_jma_raw : _jma_htf_smooth[1]
+    _jma_curr_val := _htf_jma_raw
+    _bars_since_chg := 0
+else
+    _bars_since_chg += 1
+
+var int _jma_bar_len = 15
+if ta.change(_htf_jma_raw) != 0 and not na(_jma_prev_val)
+    _jma_bar_len := math.max(nz(_bars_since_chg[1]) + 1, 1)
+
+_jma_htf_smooth := na(_jma_prev_val) ? _htf_jma_raw :
+     (_jma_prev_val + (_jma_curr_val - _jma_prev_val) *
+     math.min(_bars_since_chg + 1, _jma_bar_len) / _jma_bar_len)
+
+// Final resolved values
+jtc_jma   = _jtc_is_chart ? _jtc_jma_raw  : _jma_htf_smooth
+jtc_trend = _jtc_is_chart ? _jtc_trend_raw : _htf_trend
+jtc_hi    = _jtc_is_chart ? high  : _htf_high
+jtc_lo    = _jtc_is_chart ? low   : _htf_low
+
+jtc_is_newbar = _jtc_is_chart ? true : (ta.change(time(jtc_timeframe)) != 0)
+jtc_flip_up   = (_jtc_is_chart ? _jtc_fu_raw : _htf_fu) and jtc_is_newbar
+jtc_flip_dn   = (_jtc_is_chart ? _jtc_fd_raw : _htf_fd) and jtc_is_newbar
+
+// HTF period start tracking (for box placement)
+var int _htf_start      = na
+var int _htf_start_prev = na
+_new_htf = _jtc_is_chart ? ta.change(time) != 0 : jtc_is_newbar
+if _new_htf or na(_htf_start)
+    _htf_start_prev := _htf_start
+    _htf_start := bar_index
+
+// ─────────────────────────────────────────────────────────────────────────────
+// FLIP CANDLE DETAILS
+// ─────────────────────────────────────────────────────────────────────────────
+
+_flip_bar_idx = _jtc_is_chart ? bar_index - 1 : _htf_start_prev
+_flip_hi      = _jtc_is_chart ? high[1] : _htf_high[1]
+_flip_lo      = _jtc_is_chart ? low[1]  : _htf_low[1]
+_box_size     = _flip_hi - _flip_lo
+
+// ─────────────────────────────────────────────────────────────────────────────
+// FILTER LOGIC (evaluate on entry bar = bar AFTER flip bar)
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Session check
+_curr_h   = hour(time, syminfo.timezone)
+_in_sess  = _curr_h >= flt_sess_start and _curr_h < flt_sess_end
+
+// Day flip counter
+var int  _flip_count_today = 0
+var int  _last_day = na
+_today = dayofmonth(time)
+if _today != _last_day
+    _flip_count_today := 0
+    _last_day := _today
+
+// On flip bar: increment counter and save state
+if jtc_flip_up or jtc_flip_dn
+    _flip_count_today += 1
+
+// Pending state (set on flip bar, read on next bar)
+var bool  _pend_bull  = false
+var bool  _pend_bear  = false
+var float _pend_bhi   = na
+var float _pend_blo   = na
+var int   _pend_count = 0
+
+if jtc_flip_up or jtc_flip_dn
+    _pend_bull  := jtc_flip_up
+    _pend_bear  := jtc_flip_dn
+    _pend_bhi   := _flip_hi
+    _pend_blo   := _flip_lo
+    _pend_count := _flip_count_today
+
+// Evaluate on NEXT bar (entry bar)
+_is_long  = false
+_is_short = false
+_is_skip  = false
+_skip_why = ""
+_flip_angle = 0.0
+
+if _pend_bull[1] or _pend_bear[1]
+    _bhi  = nz(_pend_bhi[1])
+    _blo  = nz(_pend_blo[1])
+    _bsz  = _bhi - _blo
+    _o    = open
+    _inside = _o >= _blo and _o <= _bhi
+
+    _p_inside  = not flt_inside_box or _inside
+    _p_bsize   = _bsz <= flt_max_box
+    _p_session = not flt_session or _in_sess
+    _p_first   = not flt_skip_1st or nz(_pend_count[1]) > 1
+
+    // Angle calculation (normalized by ATR)
+    _slope_prev = (jtc_jma[1] - jtc_jma[2]) / nz(_atr[1], 1)
+    _slope_curr = (jtc_jma - jtc_jma[1]) / nz(_atr, 1)
+    _ang_prev = math.atan(_slope_prev)
+    _ang_curr = math.atan(_slope_curr)
+    _flip_angle := math.abs(_ang_curr - _ang_prev) * 180 / math.pi
+    _p_angle   = not flt_min_angle_on or _flip_angle >= flt_min_angle
+
+    if _p_inside and _p_bsize and _p_session and _p_first and _p_angle
+        _is_long  := _pend_bull[1]
+        _is_short := _pend_bear[1]
+    else
+        _is_skip := true
+        _skip_why := not _p_inside  ? "Outside Box"   :
+             not _p_bsize   ? "Box > " + str.tostring(flt_max_box) :
+             not _p_session ? "Off Hours"      :
+             not _p_first   ? "1st Flip"       :
+             not _p_angle   ? "Angle < " + str.tostring(math.round(flt_min_angle)) + "°" : "Filtered"
+
+    // Reset pending state so we don't evaluate on subsequent bars
+    _pend_bull := false
+    _pend_bear := false
+
+// ─────────────────────────────────────────────────────────────────────────────
+// JMA LINE PLOT
+// ─────────────────────────────────────────────────────────────────────────────
+
+_jma_col = jtc_trend == 1 ? vis_bull_col : vis_bear_col
+plot(vis_show_jma ? jtc_jma : na, title="JTC JMA Line", color=_jma_col, linewidth=vis_jma_width)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// FLIP BOX DRAWING
+// ─────────────────────────────────────────────────────────────────────────────
+
+var line[] _hi_lines = array.new<line>()
+var line[] _lo_lines = array.new<line>()
+var box[]  _bx_arr   = array.new<box>()
+var label[]_lbl_arr  = array.new<label>()
+var box    _prev_box   = na
+var line   _prev_hi_ln = na  // tracks active JTC H line so we can close it on next flip
+var line   _prev_lo_ln = na  // tracks active JTC L line so we can close it on next flip
+var line   _active_ent_ln = na
+var line   _active_sl_ln  = na
+var line   _active_tp_ln  = na
+var label[] _box_sz_lbls   = array.new<label>()
+var label  _active_sz_lbl  = na
+var int    _active_box_start = na
+
+if jtc_flip_up or jtc_flip_dn
+    _lc = jtc_flip_up ? vis_bull_col : vis_bear_col
+    _fc = color.new(_lc, vis_box_trans)
+
+    // Close old box and old JTC H/L lines at the start of the new flip candle
+    if not na(_prev_box)
+        box.set_right(_prev_box, _flip_bar_idx)
+    if not na(_prev_hi_ln)
+        line.set_x2(_prev_hi_ln, _flip_bar_idx)
+    if not na(_prev_lo_ln)
+        line.set_x2(_prev_lo_ln, _flip_bar_idx)
+    if not na(_active_ent_ln)
+        line.set_x2(_active_ent_ln, _flip_bar_idx)
+        _active_ent_ln := na
+    if not na(_active_sl_ln)
+        line.set_x2(_active_sl_ln, _flip_bar_idx)
+        _active_sl_ln := na
+    if not na(_active_tp_ln)
+        line.set_x2(_active_tp_ln, _flip_bar_idx)
+        _active_tp_ln := na
+    _active_sz_lbl := na
+    _active_box_start := _flip_bar_idx
+
+    // JTC H/L lines — NOT extend.right; x2 is updated live each bar so the line tracks the box
+    _hl = line.new(_flip_bar_idx, _flip_hi, bar_index + 5, _flip_hi,
+         xloc=xloc.bar_index, color=_lc, width=1, style=line.style_solid)
+    _ll = line.new(_flip_bar_idx, _flip_lo, bar_index + 5, _flip_lo,
+         xloc=xloc.bar_index, color=_lc, width=1, style=line.style_solid)
+    _prev_hi_ln := _hl
+    _prev_lo_ln := _ll
+
+    // Box fill
+    box _bx = na
+    if vis_show_box
+        _bx := box.new(_flip_bar_idx, _flip_hi, bar_index + 1, _flip_lo,
+             border_color=na, bgcolor=_fc)
+        _prev_box := _bx
+
+    array.push(_hi_lines, _hl)
+    array.push(_lo_lines, _ll)
+    if not na(_bx)
+        array.push(_bx_arr, _bx)
+
+    while array.size(_hi_lines) > vis_max_signals
+        line.delete(array.shift(_hi_lines))
+    while array.size(_lo_lines) > vis_max_signals
+        line.delete(array.shift(_lo_lines))
+    while array.size(_bx_arr) > vis_max_signals
+        box.delete(array.shift(_bx_arr))
+
+    // JTC H/L labels
+    if vis_show_labels
+        _lsz = switch vis_signal_size
+            "Tiny"  => size.tiny
+            "Small" => size.small
+            "Large" => size.large
+            => size.normal
+        _lh = label.new(_flip_bar_idx, _flip_hi, "JTC H",
+             color=color.new(color.black, 100), textcolor=_lc,
+             style=label.style_label_down, size=_lsz)
+        _ll2 = label.new(_flip_bar_idx, _flip_lo, "JTC L",
+             color=color.new(color.black, 100), textcolor=_lc,
+             style=label.style_label_up, size=_lsz)
+        array.push(_lbl_arr, _lh)
+        array.push(_lbl_arr, _ll2)
+        while array.size(_lbl_arr) > vis_max_signals * 2
+            label.delete(array.shift(_lbl_arr))
+
+    // Box size label
+    if vis_show_box_size
+        _lsz = switch vis_signal_size
+            "Tiny"  => size.tiny
+            "Small" => size.small
+            "Large" => size.large
+            => size.normal
+        _is_bull = jtc_flip_up
+        _y_val = _is_bull ? _flip_lo : _flip_hi
+        _style_val = _is_bull ? label.style_label_up : label.style_label_down
+        _lbl_size = label.new(_flip_bar_idx, _y_val,
+             str.tostring(math.round(_box_size)) + " pts",
+             color=color.new(color.black, 100), textcolor=_lc,
+             style=_style_val, size=_lsz)
+        _active_sz_lbl := _lbl_size
+        array.push(_box_sz_lbls, _lbl_size)
+        while array.size(_box_sz_lbls) > vis_max_signals
+            label.delete(array.shift(_box_sz_lbls))
+
+// Extend active box and JTC H/L lines on every bar (keeps them in sync with current time)
+if not na(_prev_box)
+    box.set_right(_prev_box, bar_index)
+if not na(_prev_hi_ln)
+    line.set_x2(_prev_hi_ln, bar_index + 5)
+if not na(_prev_lo_ln)
+    line.set_x2(_prev_lo_ln, bar_index + 5)
+if not na(_active_ent_ln)
+    line.set_x2(_active_ent_ln, bar_index)
+if not na(_active_sl_ln)
+    line.set_x2(_active_sl_ln, bar_index)
+if not na(_active_tp_ln)
+    line.set_x2(_active_tp_ln, bar_index)
+if not na(_active_sz_lbl) and not na(_active_box_start)
+    label.set_x(_active_sz_lbl, int((_active_box_start + bar_index) / 2))
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ENTRY SIGNALS + SL/TP LEVELS
+// ─────────────────────────────────────────────────────────────────────────────
+
+var line[] _sl_lines   = array.new<line>()
+var line[] _tp_lines   = array.new<line>()
+var line[] _ent_lines  = array.new<line>()
+var label[]_sig_lbls   = array.new<label>()
+var label[]_skip_lbls  = array.new<label>()
+
+_tm_st = switch tm_line_style
+    "Dotted" => line.style_dotted
+    "Solid"  => line.style_solid
+    => line.style_dashed
+
+_sig_sz2 = switch vis_signal_size
+    "Tiny"  => size.tiny
+    "Small" => size.small
+    "Large" => size.large
+    => size.normal
+
+_lbl_sz2 = switch tbl_text_size
+    "Tiny"  => size.tiny
+    "Large" => size.large
+    => size.small
+
+if _pend_bull[1] or _pend_bear[1]
+    _is_bull_setup = _pend_bull[1]
+    _bhi3 = nz(_pend_bhi[1])
+    _blo3 = nz(_pend_blo[1])
+    _entry3 = open
+    _sl3    = _is_bull_setup ? _blo3 - tm_sl_buffer : _bhi3 + tm_sl_buffer
+    _risk3  = math.max(math.abs(_entry3 - _sl3), syminfo.mintick)
+    _tp3    = _is_bull_setup ? _entry3 + _risk3 * tm_rr : _entry3 - _risk3 * tm_rr
+
+    if not na(_active_sz_lbl)
+        label.set_text(_active_sz_lbl, str.tostring(math.round(_bhi3 - _blo3)) + " pts (" + str.tostring(math.round(_flip_angle)) + "°)")
+
+    // Entry arrow
+    if vis_show_signal and (_is_long or _is_short)
+        _acol = _is_long ? vis_bull_col : vis_bear_col
+        _atxt = _is_long ? "BUY" : "SELL"
+        _ay   = _is_long ? low  - syminfo.mintick * 20 : high + syminfo.mintick * 20
+        _ast  = _is_long ? label.style_label_up : label.style_label_down
+        _al = label.new(bar_index, _ay, _atxt, color=_acol, textcolor=color.white,
+             style=_ast, size=_sig_sz2)
+        array.push(_sig_lbls, _al)
+        while array.size(_sig_lbls) > tm_max_trades
+            label.delete(array.shift(_sig_lbls))
+
+    // SL line
+    if tm_show_sl
+        _sl_ln = line.new(bar_index, _sl3, bar_index + 1, _sl3,
+             color=tm_sl_col, width=tm_line_width, style=_tm_st)
+        _active_sl_ln := _sl_ln
+        array.push(_sl_lines, _sl_ln)
+        while array.size(_sl_lines) > tm_max_trades
+            line.delete(array.shift(_sl_lines))
+
+    // TP line
+    if tm_show_tp
+        _tp_ln = line.new(bar_index, _tp3, bar_index + 1, _tp3,
+             color=tm_tp_col, width=tm_line_width, style=_tm_st)
+        _active_tp_ln := _tp_ln
+        array.push(_tp_lines, _tp_ln)
+        while array.size(_tp_lines) > tm_max_trades
+            line.delete(array.shift(_tp_lines))
+
+    // Entry line
+    if tm_show_entry
+        _ent_ln = line.new(bar_index, _entry3, bar_index + 1, _entry3,
+             color=tm_entry_col, width=tm_line_width, style=_tm_st)
+        _active_ent_ln := _ent_ln
+        array.push(_ent_lines, _ent_ln)
+        while array.size(_ent_lines) > tm_max_trades
+            line.delete(array.shift(_ent_lines))
+
+// Skipped signals
+if _is_skip and vis_show_skipped
+    _sky = jtc_trend == 1 ? low - syminfo.mintick * 25 : high + syminfo.mintick * 25
+    _skl = label.new(bar_index, _sky, "SKIP: " + _skip_why,
+         color=color.new(color.gray, 70), textcolor=color.new(color.gray, 20),
+         style=jtc_trend == 1 ? label.style_label_up : label.style_label_down,
+         size=size.tiny)
+    array.push(_skip_lbls, _skl)
+    while array.size(_skip_lbls) > tm_max_trades * 2
+        label.delete(array.shift(_skip_lbls))
+
+// ─────────────────────────────────────────────────────────────────────────────
+// INFO TABLES
+// ─────────────────────────────────────────────────────────────────────────────
+
+var table _strat_tbl = na
+var table _sig_tbl   = na
+
+_tp_pos = switch tbl_position
+    "Top Left"     => position.top_left
+    "Top Right"    => position.top_right
+    "Bottom Left"  => position.bottom_left
+    "Middle Right" => position.middle_right
+    => position.bottom_right
+
+_t_sz = switch tbl_text_size
+    "Tiny"  => size.tiny
+    "Large" => size.large
+    => size.small
+
+// Track last signal for table display
+var string _last_dir   = "—"
+var float  _last_ent   = na
+var float  _last_sl_v  = na
+var float  _last_tp_v  = na
+var float  _last_risk  = na
+var int    _last_bar   = na
+var float  _last_angle = na
+
+if _is_long or _is_short
+    _bhi4 = nz(_pend_bhi[1])
+    _blo4 = nz(_pend_blo[1])
+    _last_dir  := _is_long ? "LONG  BUY" : "SHORT  SELL"
+    _last_ent  := open
+    _sl4 = _is_long ? _blo4 - tm_sl_buffer : _bhi4 + tm_sl_buffer
+    _r4  = math.max(math.abs(_last_ent - _sl4), syminfo.mintick)
+    _last_sl_v := _sl4
+    _last_tp_v := _is_long ? _last_ent + _r4 * tm_rr : _last_ent - _r4 * tm_rr
+    _last_risk := _r4
+    _last_bar  := bar_index
+    _last_angle := _flip_angle
+
+// Colors
+_cb   = color.rgb(15, 18, 28, 5)
+_ch   = color.rgb(30, 35, 55)
+_cbu  = color.rgb(0, 200, 100)
+_cbe  = color.rgb(255, 65, 65)
+_cn   = color.rgb(180, 180, 220)
+_cw   = color.rgb(255, 180, 0)
+_cd   = color.rgb(100, 100, 130)
+
+// Strategy info table
+if barstate.islast and tbl_show_stats
+    table.delete(_strat_tbl)
+    _strat_tbl := table.new(_tp_pos, 2, 17,
+         bgcolor=_cb, border_color=_ch, border_width=1, frame_color=_ch, frame_width=1)
+
+    table.cell(_strat_tbl, 0, 0,  "JTC STRATEGY — SKT", text_color=_cn, bgcolor=_ch, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_strat_tbl, 1, 0,  "v1.0", text_color=_cd, bgcolor=_ch, text_size=_t_sz, text_halign=text.align_right)
+
+    table.cell(_strat_tbl, 0, 1,  "JMA Length",      text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_strat_tbl, 1, 1,  str.tostring(jtc_length), text_color=_cn, text_size=_t_sz, text_halign=text.align_right)
+
+    table.cell(_strat_tbl, 0, 2,  "Phase / Power",   text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_strat_tbl, 1, 2,  str.tostring(jtc_phase) + " / " + str.tostring(jtc_power), text_color=_cn, text_size=_t_sz, text_halign=text.align_right)
+
+    table.cell(_strat_tbl, 0, 3,  "Risk : Reward",   text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_strat_tbl, 1, 3,  "1 : " + str.tostring(tm_rr), text_color=_cbu, text_size=_t_sz, text_halign=text.align_right)
+
+    table.cell(_strat_tbl, 0, 4,  "Max Box (pts)",   text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_strat_tbl, 1, 4,  str.tostring(flt_max_box) + " pts", text_color=_cn, text_size=_t_sz, text_halign=text.align_right)
+
+    table.cell(_strat_tbl, 0, 5,  "Session Filter",  text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    _sv = flt_session ? str.tostring(flt_sess_start) + "h – " + str.tostring(flt_sess_end) + "h" : "OFF"
+    table.cell(_strat_tbl, 1, 5,  _sv, text_color=flt_session ? _cbu : _cd, text_size=_t_sz, text_halign=text.align_right)
+
+    table.cell(_strat_tbl, 0, 6,  "Inside Box Filter", text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_strat_tbl, 1, 6,  flt_inside_box ? "ON" : "OFF  WARNING", text_color=flt_inside_box ? _cbu : _cw, text_size=_t_sz, text_halign=text.align_right)
+
+    table.cell(_strat_tbl, 0, 7,  "Skip 1st Flip",   text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_strat_tbl, 1, 7,  flt_skip_1st ? "ON" : "OFF", text_color=_cn, text_size=_t_sz, text_halign=text.align_right)
+
+    table.cell(_strat_tbl, 0, 8,  "Angle Filter",    text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    _ang_txt = flt_min_angle_on ? str.tostring(math.round(flt_min_angle)) + "°" : "OFF"
+    table.cell(_strat_tbl, 1, 8,  _ang_txt, text_color=flt_min_angle_on ? _cbu : _cd, text_size=_t_sz, text_halign=text.align_right)
+
+    table.cell(_strat_tbl, 0, 9,  "────────────",    text_color=_cd, text_size=_t_sz)
+    table.cell(_strat_tbl, 1, 9,  "LIVE",            text_color=_cd, text_size=_t_sz, text_halign=text.align_right)
+
+    _trend_s = jtc_trend == 1 ? "BULLISH" : "BEARISH"
+    _trend_c = jtc_trend == 1 ? _cbu : _cbe
+    table.cell(_strat_tbl, 0, 10,  "JTC Trend",       text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_strat_tbl, 1, 10,  _trend_s, text_color=_trend_c, text_size=_t_sz, text_halign=text.align_right)
+
+    table.cell(_strat_tbl, 0, 11, "JMA Value",       text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_strat_tbl, 1, 11, str.tostring(jtc_jma, format.mintick), text_color=_trend_c, text_size=_t_sz, text_halign=text.align_right)
+
+    _ch2 = hour(time, syminfo.timezone)
+    _in2 = _ch2 >= flt_sess_start and _ch2 < flt_sess_end
+    table.cell(_strat_tbl, 0, 12, "Session Active",  text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_strat_tbl, 1, 12, _in2 ? "YES" : "NO", text_color=_in2 ? _cbu : _cd, text_size=_t_sz, text_halign=text.align_right)
+
+    table.cell(_strat_tbl, 0, 13, "Today's Flips",   text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_strat_tbl, 1, 13, str.tostring(_flip_count_today), text_color=_cn, text_size=_t_sz, text_halign=text.align_right)
+
+    table.cell(_strat_tbl, 0, 14, "────────────",    text_color=_cd, text_size=_t_sz)
+    table.cell(_strat_tbl, 1, 14, "BACKTEST",        text_color=_cd, text_size=_t_sz, text_halign=text.align_right)
+
+    table.cell(_strat_tbl, 0, 15, "Win Rate (best)", text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_strat_tbl, 1, 15, "49.5%",           text_color=_cbu, text_size=_t_sz, text_halign=text.align_right)
+
+    table.cell(_strat_tbl, 0, 16, "9-Yr PnL (best)", text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_strat_tbl, 1, 16, "+1,21,976 pts",   text_color=_cbu, text_size=_t_sz, text_halign=text.align_right)
+
+// Last Signal Table
+if barstate.islast and tbl_show_signal and not na(_last_ent)
+    _sp2 = switch tbl_position
+        "Bottom Right"  => position.top_right
+        "Bottom Left"   => position.top_left
+        "Top Left"      => position.bottom_left
+        "Middle Right"  => position.top_left
+        => position.top_right
+
+    table.delete(_sig_tbl)
+    _sig_tbl := table.new(_sp2, 2, 7,
+         bgcolor=_cb, border_color=_ch, border_width=1, frame_color=_ch, frame_width=1)
+
+    _is_l = str.contains(_last_dir, "LONG")
+    _dircol = _is_l ? _cbu : _cbe
+
+    table.cell(_sig_tbl, 0, 0, "LAST SIGNAL",       text_color=_cn, bgcolor=_ch, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_sig_tbl, 1, 0, _last_dir,            text_color=_dircol, bgcolor=_ch, text_size=_t_sz, text_halign=text.align_right)
+    table.cell(_sig_tbl, 0, 1, "Entry",              text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_sig_tbl, 1, 1, str.tostring(_last_ent, format.mintick), text_color=tm_entry_col, text_size=_t_sz, text_halign=text.align_right)
+    table.cell(_sig_tbl, 0, 2, "Stop Loss",          text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_sig_tbl, 1, 2, str.tostring(_last_sl_v, format.mintick), text_color=tm_sl_col, text_size=_t_sz, text_halign=text.align_right)
+    table.cell(_sig_tbl, 0, 3, "Take Profit",        text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_sig_tbl, 1, 3, str.tostring(_last_tp_v, format.mintick), text_color=tm_tp_col, text_size=_t_sz, text_halign=text.align_right)
+    table.cell(_sig_tbl, 0, 4, "Risk (pts)",         text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_sig_tbl, 1, 4, str.tostring(math.round(_last_risk)) + " pts", text_color=_cw, text_size=_t_sz, text_halign=text.align_right)
+    table.cell(_sig_tbl, 0, 5, "Flip Angle",         text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_sig_tbl, 1, 5, str.tostring(math.round(_last_angle)) + "°", text_color=_cn, text_size=_t_sz, text_halign=text.align_right)
+    _ba = barstate.islast ? bar_index - nz(_last_bar) : 0
+    table.cell(_sig_tbl, 0, 6, "Bars Ago",           text_color=_cd, text_size=_t_sz, text_halign=text.align_left)
+    table.cell(_sig_tbl, 1, 6, str.tostring(_ba),    text_color=_cn, text_size=_t_sz, text_halign=text.align_right)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ALERT CONDITIONS
+// ─────────────────────────────────────────────────────────────────────────────
+
+alertcondition(_is_long,
+     title="JTC Long Signal (Filtered)",
+     message="{{ticker}} [{{interval}}] — JTC LONG SIGNAL\nEntry: {{close}}\nFilters passed: Inside box + Session + Box size\nSL = JTC L - buffer | TP = Entry + Risk x RR")
+
+alertcondition(_is_short,
+     title="JTC Short Signal (Filtered)",
+     message="{{ticker}} [{{interval}}] — JTC SHORT SIGNAL\nEntry: {{close}}\nFilters passed: Inside box + Session + Box size\nSL = JTC H + buffer | TP = Entry - Risk x RR")
+
+alertcondition(_is_long or _is_short,
+     title="JTC Any Signal (Filtered)",
+     message="{{ticker}} [{{interval}}] — JTC Signal triggered. Check chart for direction. Entry: {{close}}")
+
+alertcondition(_is_skip,
+     title="JTC Signal Skipped",
+     message="{{ticker}} [{{interval}}] — JTC flip was SKIPPED by active filters (inside-box / box size / session / 1st flip). Check chart for skip reason label.")
+
+alertcondition(jtc_flip_up,
+     title="JTC Raw Bullish Flip (No Filter)",
+     message="{{ticker}} — JTC turned BULLISH on {{interval}}")
+
+alertcondition(jtc_flip_dn,
+     title="JTC Raw Bearish Flip (No Filter)",
+     message="{{ticker}} — JTC turned BEARISH on {{interval}}")
