@@ -1,72 +1,30 @@
 //@version=6
 // Shravan Kumar
-indicator(title='Mark the Lines - SKT', shorttitle='SKT Mark', overlay=true, max_lines_count=500, max_labels_count=500, max_boxes_count=500)
+indicator(title='SK Mark', shorttitle='SK Mark', overlay=true, max_lines_count=500, max_labels_count=500, max_boxes_count=500)
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helper Functions
 // ─────────────────────────────────────────────────────────────────────────────
 
+normalize_timeframe(tf) =>
+    _t = str.lower(tf)
+    _t == '1h' ? '60' : _t == '2h' ? '120' : _t == '3h' ? '180' : _t == '4h' ? '240' : _t == '1d' ? 'D' : _t == '1w' ? 'W' : _t == '1m' ? 'M' : tf
+
 is_newbar(res) =>
     ta.change(time(res)) != 0
 
-// ~~ Hourly Trading System UDT and Helpers {
-type HTS_HTF
-    array<box>   candle
-    array<line>  wickH
-    array<line>  wickL
-    array<float> hl
+normalize_timeline_tf(tf) =>
+    tf == '1m' ? '1' : tf == '5m' ? '5' : tf == '15m' ? '15' : tf == '1hr' ? '60' : tf == '1D' ? 'D' : tf
 
-hts_Style(styleInput) =>
-    switch styleInput
-        "Solid" => line.style_solid
-        "Dotted" => line.style_dotted
-        "Dashed" => line.style_dashed
+// Shared style helpers — replace 10+ duplicate switch blocks throughout
+to_line_style(s) =>
+    s == "Solid" ? line.style_solid : s == "Dotted" ? line.style_dotted : line.style_dashed
 
-hts_Line(_time, _open, duration, color, style, width) =>
-    line.new(_time, _open, _time + duration, _open, xloc=xloc.bar_time, color=color, style=style, width=width)
-
-hts_Line_Vert(start_time, color, style) =>
-    var line ver_line = na
-    ver_line := line.new(start_time, high, start_time, low, xloc=xloc.bar_time, color=color, extend=extend.both, style=style)
-    line.delete(ver_line[1])
-
-hts_Box(left,top,right,bot,width,col, style)=>box.new(left,top,right,bot,border_color=col,border_style=hts_Style(style),border_width=width,bgcolor=color.new(col,75),xloc=xloc.bar_time)
-// }
-
-normalize_timeframe(tf) =>
-    if tf == '1H' or tf == '1h'
-        '60'
-    else if tf == '2H' or tf == '2h'
-        '120'
-    else if tf == '3H' or tf == '3h'
-        '180'
-    else if tf == '4H' or tf == '4h'
-        '240'
-    else if tf == '1D' or tf == '1d'
-        'D'
-    else if tf == '1W' or tf == '1w'
-        'W'
-    else if tf == '1M' or tf == '1m'
-        'M'
-    else
-        tf
+to_label_size(s) =>
+    s == "Tiny" ? size.tiny : s == "Small" ? size.small : s == "Normal" ? size.normal : s == "Large" ? size.large : size.tiny
 
 adopt(r, s) =>
     request.security(syminfo.tickerid, normalize_timeframe(r), s, barmerge.gaps_off, barmerge.lookahead_on)
-
-normalize_timeline_tf(tf) =>
-    if tf == '1m'
-        '1'
-    else if tf == '5m'
-        '5'
-    else if tf == '15m'
-        '15'
-    else if tf == '1hr'
-        '60'
-    else if tf == '1D'
-        'D'
-    else
-        tf
 
 get_jma_source(src_type, ma_len) =>
     base_price = switch src_type
@@ -87,27 +45,1198 @@ get_jma_source(src_type, ma_len) =>
         "VWMA"  => ta.vwma(close, ma_len)
         =>         base_price
 
+// -- JMA Calculation (reusable function, used by Jurik MA and JTC below) ------
+jma_calc(src, length, phase, power) =>
+    _pr    = phase < -100 ? 0.5 : phase > 100 ? 2.5 : phase / 100 + 1.5
+    _beta  = 0.45 * (length - 1) / (0.45 * (length - 1) + 2)
+    _alpha = math.pow(_beta, power)
+    _jma   = 0.0
+    _e0    = 0.0
+    _e1    = 0.0
+    _e2    = 0.0
+    _e0   := (1 - _alpha) * src + _alpha * nz(_e0[1])
+    _e1   := (src - _e0) * (1 - _beta) + _beta * nz(_e1[1])
+    _e2   := (_e0 + _pr * _e1 - nz(_jma[1])) * math.pow(1 - _alpha, 2) + math.pow(_alpha, 2) * nz(_e2[1])
+    _jma  := _e2 + nz(_jma[1])
+    _jma
+
 var float labelOffset = syminfo.mintick * 100
 
 // ─────────────────────────────────────────────────────────────────────────────
-// ⚙ Quick Toggles  –  enable / disable features without scrolling
+// ⚙ Quick Toggles
 // ─────────────────────────────────────────────────────────────────────────────
 
-fc_enabled    = input.bool(false, "First Candle",          group="⚙ Quick Toggles")
-pdhl_enabled  = input.bool(false, "Prev Day H/L",          group="⚙ Quick Toggles")
-pdlc_enabled  = input.bool(true,  "Prev Day Last Candle",  group="⚙ Quick Toggles")
-sr_enabled    = input.bool(false, "Support & Resistance",  group="⚙ Quick Toggles")
-jma_enabled   = input.bool(false, "Jurik MA",              group="⚙ Quick Toggles")
-ejma_enabled  = input.bool(false, "Extended JMA",          group="⚙ Quick Toggles")
-sl_enabled    = input.bool(false, "Swing Lines",           group="⚙ Quick Toggles")
-cdhl_enabled  = input.bool(false, "Day H/L",               group="⚙ Quick Toggles")
-wl_enabled    = input.bool(false, "Wick Levels",           group="⚙ Quick Toggles")
-chl_enabled   = input.bool(false, "Candle H/L Lines",      group="⚙ Quick Toggles")
-jtc_enabled   = input.bool(false, "Jurik Trend Change",    group="⚙ Quick Toggles")
-tf_time_enabled = input.bool(true,  "TF Time Panel",         group="⚙ Quick Toggles")
-hts_enabled   = input.bool(false, "Hourly Trading System", group="⚙ Quick Toggles")
-skt_hl_enabled = input.bool(false, "Horizontal Lines", group="⚙ Quick Toggles")
-skt_tb_enabled = input.bool(false, "Show Timeline Breaks", group="⚙ Quick Toggles")
+jtc_enabled          = input.bool(false, "Jurik Trend Change",   group="⚙ Quick Toggles")
+cz_enabled           = input.bool(false, "Candle Zones",         group="⚙ Quick Toggles")
+fc_enabled           = input.bool(false, "First Candle",         group="⚙ Quick Toggles")
+show_timeline_breaks = input.bool(false, "Show Timeline Breaks", group="⚙ Quick Toggles")
+htf_c_enabled        = input.bool(true,  "HTF Candles (Margin)", group="⚙ Quick Toggles")
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Jurik Trend Change (JTC)  (2 fully independent instances)
+// ─────────────────────────────────────────────────────────────────────────────
+
+// ── JTC 1 ────────────────────────────────────────────────────────────────────
+jtc1_show          = input.bool(true,  "Show JTC 1",                                      group="Jurik Trend Change 1", inline="jtc1_main")
+jtc1_timeframe     = input.timeframe('', "Timeframe",                                     group="Jurik Trend Change 1", inline="jtc1_main")
+jtc1_src_type      = input.string("Close", "Source Type", options=["Close", "Open", "High", "Low", "HL2", "HLC3", "OHLC4", "MA", "EMA", "SMA", "WMA", "HMA", "RMA", "VWMA"], group="Jurik Trend Change 1", inline="jtc1_src")
+jtc1_len           = input.int(21, "Length", minval=1,                                    group="Jurik Trend Change 1", inline="jtc1_src")
+jtc1_phase         = input.int(50, "Phase",  minval=-100, maxval=100,                     group="Jurik Trend Change 1", inline="jtc1_params")
+jtc1_power         = input.int(2,  "Power",  minval=1,    maxval=10,                      group="Jurik Trend Change 1", inline="jtc1_params")
+jtc1_min_slope     = input.float(0.0, "Min Slope Filter", minval=0.0, step=0.01,          group="Jurik Trend Change 1", tooltip="Minimum JMA slope (|diff|) required to register a trend change. 0 = any tick triggers (default). Higher values filter micro-wiggles but add lag.")
+jtc1_show_jma      = input.bool(false, "Show JMA Line",                                   group="Jurik Trend Change 1", inline="jtc1_jma_row")
+jtc1_show_bull     = input.bool(true,  "Show Bullish",                                    group="Jurik Trend Change 1", inline="jtc1_jma_row")
+jtc1_show_bear     = input.bool(true,  "Show Bearish",                                    group="Jurik Trend Change 1", inline="jtc1_jma_row")
+jtc1_bull_col      = input.color(color.rgb(0, 255, 8), "Bull",                            group="Jurik Trend Change 1", inline="jtc1_colors")
+jtc1_bear_col      = input.color(color.rgb(255, 0, 0), "Bear",                            group="Jurik Trend Change 1", inline="jtc1_colors")
+jtc1_linewidth     = input.int(1, "Width", minval=1, maxval=5,                            group="Jurik Trend Change 1", inline="jtc1_colors")
+jtc1_show_lines    = input.bool(true, "Show Lines",                                       group="Jurik Trend Change 1", inline="jtc1_style")
+jtc1_line_style    = input.string("Solid", "Style", options=["Solid","Dashed","Dotted"], group="Jurik Trend Change 1", inline="jtc1_style")
+jtc1_show_mid      = input.bool(true, "Middle Line",                                      group="Jurik Trend Change 1", inline="jtc1_mid")
+jtc1_mid_style     = input.string("Dashed", "Mid Style", options=["Solid","Dashed","Dotted"], group="Jurik Trend Change 1", inline="jtc1_mid")
+jtc1_mid_col_same  = input.bool(true, "Trend Color",                                      group="Jurik Trend Change 1", inline="jtc1_mid_col")
+jtc1_mid_col_custom= input.color(color.rgb(255, 255, 255), "Custom",                   group="Jurik Trend Change 1", inline="jtc1_mid_col")
+jtc1_show_fill     = input.bool(true, "Show Fill Zone",                                   group="Jurik Trend Change 1", inline="jtc1_fill")
+jtc1_fill_trans    = input.int(85, "Transparency", minval=0, maxval=100,                  group="Jurik Trend Change 1", inline="jtc1_fill")
+jtc1_show_pts      = input.bool(true, "Points",                                           group="Jurik Trend Change 1", inline="jtc1_lbl")
+jtc1_show_labels   = input.bool(true, "Labels",                                           group="Jurik Trend Change 1", inline="jtc1_lbl")
+jtc1_lbl_pos       = input.string("Left", "Pos", options=["Left","Center","Right"],       group="Jurik Trend Change 1", inline="jtc1_lbl")
+jtc1_label_size    = input.string("Tiny", "Size", options=["Tiny","Small","Normal","Large"], group="Jurik Trend Change 1", inline="jtc1_lbl")
+jtc1_mark_candle   = input.bool(false, "Mark Candle",                                      group="Jurik Trend Change 1", inline="jtc1_mark")
+jtc1_mark_style    = input.string("Bar Color", "Style", options=["Bar Color", "Arrow", "Triangle", "Circle", "Diamond", "Bar Color + Arrow", "Bar Color + Triangle"], group="Jurik Trend Change 1", inline="jtc1_mark")
+jtc1_max_signals   = input.int(50, "Max Signals", minval=5, maxval=200, tooltip="Maximum number of historical trend levels to keep on chart", group="Jurik Trend Change 1")
+
+_jtc1_line_style = to_line_style(jtc1_line_style)
+_jtc1_mid_style  = to_line_style(jtc1_mid_style)
+_jtc1_label_sz   = to_label_size(jtc1_label_size)
+
+jtc1_tf_norm = normalize_timeframe(jtc1_timeframe)
+jtc1_jma_expr = jma_calc(get_jma_source(jtc1_src_type, jtc1_len), jtc1_len, jtc1_phase, jtc1_power)
+jtc1_diff = jtc1_jma_expr - nz(jtc1_jma_expr[1])
+jtc1_trend = ta.valuewhen(math.abs(jtc1_diff) > jtc1_min_slope, jtc1_diff, 0) > 0 ? 1 : -1
+jtc1_flip_up_expr = jtc1_trend == 1 and nz(jtc1_trend[1]) == -1
+jtc1_flip_dn_expr = jtc1_trend == -1 and nz(jtc1_trend[1]) == 1
+
+[jtc1_htf_jma_raw, jtc1_htf_high, jtc1_htf_low, jtc1_htf_close, jtc1_htf_flip_up, jtc1_htf_flip_dn, jtc1_htf_trend] = request.security(
+     syminfo.tickerid, jtc1_tf_norm,
+     [jtc1_jma_expr, high, low, close, jtc1_flip_up_expr, jtc1_flip_dn_expr, jtc1_trend],
+     barmerge.gaps_off, barmerge.lookahead_on)
+
+jtc1_is_chart_tf   = jtc1_timeframe == ""
+jtc1_chart_jma     = jtc1_jma_expr         // reuse chart-TF computation (identical args)
+jtc1_chart_diff    = jtc1_diff             // reuse
+jtc1_chart_trend   = jtc1_trend            // reuse
+jtc1_chart_flip_up = jtc1_flip_up_expr     // reuse
+jtc1_chart_flip_dn = jtc1_flip_dn_expr     // reuse
+
+jtc1_track_high  = jtc1_is_chart_tf ? high  : jtc1_htf_high
+jtc1_track_low   = jtc1_is_chart_tf ? low   : jtc1_htf_low
+jtc1_track_close = jtc1_is_chart_tf ? close : jtc1_htf_close
+jtc1_track_trend = jtc1_is_chart_tf ? jtc1_chart_trend : jtc1_htf_trend
+
+var float jtc1_jma_curr = na
+var float jtc1_jma_prev = na
+var int jtc1_jma_bars_since_change = 0
+var float jtc1_htf_jma_smooth = na
+
+_jtc1_jma_changed = ta.change(jtc1_htf_jma_raw) != 0
+if _jtc1_jma_changed
+    jtc1_jma_prev := na(jtc1_htf_jma_smooth[1]) ? jtc1_htf_jma_raw : jtc1_htf_jma_smooth[1]
+    jtc1_jma_curr := jtc1_htf_jma_raw
+    jtc1_jma_bars_since_change := 0
+else
+    jtc1_jma_bars_since_change += 1
+
+var int jtc1_jma_bar_length = 15
+if _jtc1_jma_changed and not na(jtc1_jma_prev)
+    jtc1_jma_bar_length := math.max(jtc1_jma_bars_since_change[1] + 1, 1)
+
+jtc1_htf_jma_smooth := na(jtc1_jma_prev) ? jtc1_htf_jma_raw : (jtc1_jma_prev + (jtc1_jma_curr - jtc1_jma_prev) * math.min(jtc1_jma_bars_since_change + 1, jtc1_jma_bar_length) / jtc1_jma_bar_length)
+
+jtc1_track_jma = jtc1_is_chart_tf ? jtc1_chart_jma : jtc1_htf_jma_smooth
+jtc1_is_newbar = jtc1_is_chart_tf ? true : (ta.change(time(jtc1_tf_norm)) != 0)
+jtc1_flip_up = (jtc1_is_chart_tf ? jtc1_chart_flip_up : jtc1_htf_flip_up) and jtc1_is_newbar
+jtc1_flip_dn = (jtc1_is_chart_tf ? jtc1_chart_flip_dn : jtc1_htf_flip_dn) and jtc1_is_newbar
+
+var int jtc1_htf_period_start = na
+var int jtc1_htf_period_start_prev = na
+jtc1_new_htf_bar = jtc1_is_chart_tf ? ta.change(time) != 0 : jtc1_is_newbar
+if jtc1_new_htf_bar or na(jtc1_htf_period_start)
+    jtc1_htf_period_start_prev := jtc1_htf_period_start
+    jtc1_htf_period_start := bar_index
+
+jtc1_jma_color = jtc1_track_trend == 1 ? jtc1_bull_col : jtc1_track_trend == -1 ? jtc1_bear_col : color.gray
+plot(jtc_enabled and jtc1_show and jtc1_show_jma ? jtc1_track_jma : na, title="JTC 1 JMA", color=jtc1_jma_color, linewidth=jtc1_linewidth)
+
+var line[]  jtc1_high_lines  = array.new_line()
+var line[]  jtc1_low_lines   = array.new_line()
+var line[]  jtc1_mid_lines   = array.new_line()
+var box[]   jtc1_boxes       = array.new_box()
+var label[] jtc1_labels      = array.new_label()
+
+var line  jtc1_prev_high_line  = na
+var line  jtc1_prev_low_line   = na
+var line  jtc1_prev_mid_line   = na
+var box   jtc1_prev_box        = na
+var label jtc1_prev_lbl_high   = na
+var label jtc1_prev_lbl_low    = na
+var int   jtc1_prev_start_bar  = na
+
+if jtc_enabled and jtc1_show and (jtc1_flip_up or jtc1_flip_dn)
+    jtc1_track_high_prev = jtc1_is_chart_tf ? high[1] : jtc1_htf_high[1]
+    jtc1_track_low_prev  = jtc1_is_chart_tf ? low[1]  : jtc1_htf_low[1]
+    jtc1_track_mid_prev  = math.avg(jtc1_track_high_prev, jtc1_track_low_prev)
+    jtc1_start_bar       = jtc1_is_chart_tf ? bar_index - 1 : jtc1_htf_period_start_prev
+    _candle_pts1         = math.abs(jtc1_track_high_prev - jtc1_track_low_prev)
+
+    if not na(jtc1_prev_high_line)
+        line.set_x2(jtc1_prev_high_line, jtc1_start_bar)
+        line.set_extend(jtc1_prev_high_line, extend.none)
+    if not na(jtc1_prev_low_line)
+        line.set_x2(jtc1_prev_low_line, jtc1_start_bar)
+        line.set_extend(jtc1_prev_low_line, extend.none)
+    if not na(jtc1_prev_mid_line)
+        line.set_x2(jtc1_prev_mid_line, jtc1_start_bar)
+        line.set_extend(jtc1_prev_mid_line, extend.none)
+    if not na(jtc1_prev_box)
+        box.set_right(jtc1_prev_box, jtc1_start_bar)
+    if jtc1_lbl_pos == "Right"
+        if not na(jtc1_prev_lbl_high)
+            label.set_x(jtc1_prev_lbl_high, jtc1_start_bar)
+        if not na(jtc1_prev_lbl_low)
+            label.set_x(jtc1_prev_lbl_low, jtc1_start_bar)
+    else if jtc1_lbl_pos == "Center" and not na(jtc1_prev_start_bar)
+        _prev_mid_x1 = math.round(math.avg(jtc1_prev_start_bar, jtc1_start_bar))
+        if not na(jtc1_prev_lbl_high)
+            label.set_x(jtc1_prev_lbl_high, _prev_mid_x1)
+        if not na(jtc1_prev_lbl_low)
+            label.set_x(jtc1_prev_lbl_low, _prev_mid_x1)
+
+    _draw_this1 = (jtc1_flip_up and jtc1_show_bull) or (jtc1_flip_dn and jtc1_show_bear)
+    _line_col1 = jtc1_flip_up ? jtc1_bull_col : jtc1_bear_col
+    _fill_col1 = color.new(_line_col1, jtc1_fill_trans)
+    _mid_col1  = jtc1_mid_col_same ? _line_col1 : jtc1_mid_col_custom
+
+    line _new_high_line1 = na
+    line _new_low_line1  = na
+    if _draw_this1 and jtc1_show_lines
+        _new_high_line1 := line.new(jtc1_start_bar, jtc1_track_high_prev, bar_index + 1, jtc1_track_high_prev,
+             xloc=xloc.bar_index, extend=extend.right,
+             color=_line_col1, width=jtc1_linewidth, style=_jtc1_line_style)
+        _new_low_line1 := line.new(jtc1_start_bar, jtc1_track_low_prev, bar_index + 1, jtc1_track_low_prev,
+             xloc=xloc.bar_index, extend=extend.right,
+             color=_line_col1, width=jtc1_linewidth, style=_jtc1_line_style)
+
+    line _new_mid_line1 = na
+    if _draw_this1 and jtc1_show_mid
+        _new_mid_line1 := line.new(jtc1_start_bar, jtc1_track_mid_prev, bar_index + 1, jtc1_track_mid_prev,
+             xloc=xloc.bar_index, extend=extend.right,
+             color=_mid_col1, width=jtc1_linewidth, style=_jtc1_mid_style)
+
+    box _new_box1 = na
+    if _draw_this1 and jtc1_show_fill
+        _new_box1 := box.new(jtc1_start_bar, jtc1_track_high_prev, bar_index + 1, jtc1_track_low_prev,
+             border_color=na, bgcolor=_fill_col1)
+
+    if not na(_new_high_line1)
+        array.push(jtc1_high_lines, _new_high_line1)
+    if not na(_new_low_line1)
+        array.push(jtc1_low_lines,  _new_low_line1)
+    if not na(_new_mid_line1)
+        array.push(jtc1_mid_lines, _new_mid_line1)
+    if not na(_new_box1)
+        array.push(jtc1_boxes, _new_box1)
+
+    while array.size(jtc1_high_lines) > jtc1_max_signals
+        line.delete(array.shift(jtc1_high_lines))
+    while array.size(jtc1_low_lines) > jtc1_max_signals
+        line.delete(array.shift(jtc1_low_lines))
+    while array.size(jtc1_mid_lines) > jtc1_max_signals
+        line.delete(array.shift(jtc1_mid_lines))
+    while array.size(jtc1_boxes) > jtc1_max_signals
+        box.delete(array.shift(jtc1_boxes))
+
+    jtc1_prev_high_line := _new_high_line1
+    jtc1_prev_low_line  := _new_low_line1
+    jtc1_prev_mid_line  := _new_mid_line1
+    jtc1_prev_box       := _new_box1
+    jtc1_prev_start_bar := jtc1_start_bar
+
+    _pts_str1   = jtc1_show_pts ? str.tostring(_candle_pts1, format.mintick) + " pts" : ""
+    _lbl_h_txt1 = jtc1_flip_dn and jtc1_show_pts ? (jtc1_show_labels ? "JTC 1 H (" + _pts_str1 + ")" : _pts_str1) : (jtc1_show_labels ? "JTC 1 H" : "")
+    _lbl_l_txt1 = jtc1_flip_up and jtc1_show_pts ? (jtc1_show_labels ? "JTC 1 L (" + _pts_str1 + ")" : _pts_str1) : (jtc1_show_labels ? "JTC 1 L" : "")
+
+    label _lbl_high1 = na
+    label _lbl_low1  = na
+
+    if _draw_this1 and _lbl_h_txt1 != ""
+        _lbl_y_high1 = jtc1_track_high_prev + labelOffset
+        _lbl_high1 := label.new(jtc1_start_bar, _lbl_y_high1, _lbl_h_txt1,
+             color=color.new(color.black, 100), textcolor=_line_col1,
+             style=label.style_label_down, size=_jtc1_label_sz)
+        array.push(jtc1_labels, _lbl_high1)
+
+    if _draw_this1 and _lbl_l_txt1 != ""
+        _lbl_y_low1 = jtc1_track_low_prev - labelOffset
+        _lbl_low1 := label.new(jtc1_start_bar, _lbl_y_low1, _lbl_l_txt1,
+             color=color.new(color.black, 100), textcolor=_line_col1,
+             style=label.style_label_up, size=_jtc1_label_sz)
+        array.push(jtc1_labels, _lbl_low1)
+
+    while array.size(jtc1_labels) > jtc1_max_signals * 2
+        label.delete(array.shift(jtc1_labels))
+
+    jtc1_prev_lbl_high := _lbl_high1
+    jtc1_prev_lbl_low  := _lbl_low1
+
+if jtc_enabled and jtc1_show
+    if not na(jtc1_prev_box)
+        box.set_right(jtc1_prev_box, bar_index)
+    if jtc1_lbl_pos == "Right"
+        if not na(jtc1_prev_lbl_high)
+            label.set_x(jtc1_prev_lbl_high, bar_index)
+        if not na(jtc1_prev_lbl_low)
+            label.set_x(jtc1_prev_lbl_low, bar_index)
+    else if jtc1_lbl_pos == "Center" and not na(jtc1_prev_start_bar)
+        _curr_mid_x1 = math.round(math.avg(jtc1_prev_start_bar, bar_index))
+        if not na(jtc1_prev_lbl_high)
+            label.set_x(jtc1_prev_lbl_high, _curr_mid_x1)
+        if not na(jtc1_prev_lbl_low)
+            label.set_x(jtc1_prev_lbl_low, _curr_mid_x1)
+
+alertcondition(jtc_enabled and jtc1_show and jtc1_show_bull and jtc1_flip_up, title="JTC 1 Bullish Trend Change", message="{{ticker}} — JTC 1 Trend changed to BULLISH on {{interval}}")
+alertcondition(jtc_enabled and jtc1_show and jtc1_show_bear and jtc1_flip_dn, title="JTC 1 Bearish Trend Change", message="{{ticker}} — JTC 1 Trend changed to BEARISH on {{interval}}")
+
+jtc1_mark_active   = jtc_enabled and jtc1_show and jtc1_mark_candle
+jtc1_mark_is_bar   = jtc1_mark_active and (jtc1_mark_style == "Bar Color" or jtc1_mark_style == "Bar Color + Arrow" or jtc1_mark_style == "Bar Color + Triangle")
+jtc1_mark_arrow_up = jtc1_mark_active and jtc1_show_bull and (jtc1_mark_style == "Arrow" or jtc1_mark_style == "Bar Color + Arrow") and jtc1_flip_up
+jtc1_mark_arrow_dn = jtc1_mark_active and jtc1_show_bear and (jtc1_mark_style == "Arrow" or jtc1_mark_style == "Bar Color + Arrow") and jtc1_flip_dn
+jtc1_mark_tri_up   = jtc1_mark_active and jtc1_show_bull and (jtc1_mark_style == "Triangle" or jtc1_mark_style == "Bar Color + Triangle") and jtc1_flip_up
+jtc1_mark_tri_dn   = jtc1_mark_active and jtc1_show_bear and (jtc1_mark_style == "Triangle" or jtc1_mark_style == "Bar Color + Triangle") and jtc1_flip_dn
+jtc1_mark_cir_up   = jtc1_mark_active and jtc1_show_bull and jtc1_mark_style == "Circle" and jtc1_flip_up
+jtc1_mark_cir_dn   = jtc1_mark_active and jtc1_show_bear and jtc1_mark_style == "Circle" and jtc1_flip_dn
+jtc1_mark_dia_up   = jtc1_mark_active and jtc1_show_bull and jtc1_mark_style == "Diamond" and jtc1_flip_up
+jtc1_mark_dia_dn   = jtc1_mark_active and jtc1_show_bear and jtc1_mark_style == "Diamond" and jtc1_flip_dn
+
+plotshape(jtc1_mark_arrow_up, title="JTC 1 Bullish Arrow",    style=shape.arrowup,      location=location.belowbar, color=jtc1_bull_col, size=size.small)
+plotshape(jtc1_mark_arrow_dn, title="JTC 1 Bearish Arrow",    style=shape.arrowdown,    location=location.abovebar, color=jtc1_bear_col, size=size.small)
+plotshape(jtc1_mark_tri_up,   title="JTC 1 Bullish Triangle", style=shape.triangleup,  location=location.belowbar, color=jtc1_bull_col, size=size.small)
+plotshape(jtc1_mark_tri_dn,   title="JTC 1 Bearish Triangle", style=shape.triangledown, location=location.abovebar, color=jtc1_bear_col, size=size.small)
+plotshape(jtc1_mark_cir_up,   title="JTC 1 Bullish Circle",   style=shape.circle,        location=location.belowbar, color=jtc1_bull_col, size=size.small)
+plotshape(jtc1_mark_cir_dn,   title="JTC 1 Bearish Circle",   style=shape.circle,        location=location.abovebar, color=jtc1_bear_col, size=size.small)
+plotshape(jtc1_mark_dia_up,   title="JTC 1 Bullish Diamond",  style=shape.diamond,       location=location.belowbar, color=jtc1_bull_col, size=size.small)
+plotshape(jtc1_mark_dia_dn,   title="JTC 1 Bearish Diamond",  style=shape.diamond,       location=location.abovebar, color=jtc1_bear_col, size=size.small)
+
+// ── JTC 2 ────────────────────────────────────────────────────────────────────
+jtc2_show          = input.bool(false, "Show JTC 2",                                      group="Jurik Trend Change 2", inline="jtc2_main")
+jtc2_timeframe     = input.timeframe('15', "Timeframe",                                   group="Jurik Trend Change 2", inline="jtc2_main")
+jtc2_src_type      = input.string("Close", "Source Type", options=["Close", "Open", "High", "Low", "HL2", "HLC3", "OHLC4", "MA", "EMA", "SMA", "WMA", "HMA", "RMA", "VWMA"], group="Jurik Trend Change 2", inline="jtc2_src")
+jtc2_len           = input.int(21, "Length", minval=1,                                    group="Jurik Trend Change 2", inline="jtc2_src")
+jtc2_phase         = input.int(50, "Phase",  minval=-100, maxval=100,                     group="Jurik Trend Change 2", inline="jtc2_params")
+jtc2_power         = input.int(2,  "Power",  minval=1,    maxval=10,                      group="Jurik Trend Change 2", inline="jtc2_params")
+jtc2_min_slope     = input.float(0.0, "Min Slope Filter", minval=0.0, step=0.01,          group="Jurik Trend Change 2", tooltip="Minimum JMA slope (|diff|) required to register a trend change. 0 = any tick triggers (default). Higher values filter micro-wiggles but add lag.")
+jtc2_show_jma      = input.bool(false, "Show JMA Line",                                   group="Jurik Trend Change 2", inline="jtc2_jma_row")
+jtc2_show_bull     = input.bool(true,  "Show Bullish",                                    group="Jurik Trend Change 2", inline="jtc2_jma_row")
+jtc2_show_bear     = input.bool(true,  "Show Bearish",                                    group="Jurik Trend Change 2", inline="jtc2_jma_row")
+jtc2_bull_col      = input.color(color.rgb(0, 229, 255), "Bull",                          group="Jurik Trend Change 2", inline="jtc2_colors")
+jtc2_bear_col      = input.color(color.rgb(255, 0, 128), "Bear",                          group="Jurik Trend Change 2", inline="jtc2_colors")
+jtc2_linewidth     = input.int(1, "Width", minval=1, maxval=5,                            group="Jurik Trend Change 2", inline="jtc2_colors")
+jtc2_show_lines    = input.bool(true, "Show Lines",                                       group="Jurik Trend Change 2", inline="jtc2_style")
+jtc2_line_style    = input.string("Solid", "Style", options=["Solid","Dashed","Dotted"], group="Jurik Trend Change 2", inline="jtc2_style")
+jtc2_show_mid      = input.bool(true, "Middle Line",                                      group="Jurik Trend Change 2", inline="jtc2_mid")
+jtc2_mid_style     = input.string("Dashed", "Mid Style", options=["Solid","Dashed","Dotted"], group="Jurik Trend Change 2", inline="jtc2_mid")
+jtc2_mid_col_same  = input.bool(true, "Trend Color",                                      group="Jurik Trend Change 2", inline="jtc2_mid_col")
+jtc2_mid_col_custom= input.color(color.rgb(255, 255, 255), "Custom",                   group="Jurik Trend Change 2", inline="jtc2_mid_col")
+jtc2_show_fill     = input.bool(true, "Show Fill Zone",                                   group="Jurik Trend Change 2", inline="jtc2_fill")
+jtc2_fill_trans    = input.int(85, "Transparency", minval=0, maxval=100,                  group="Jurik Trend Change 2", inline="jtc2_fill")
+jtc2_show_pts      = input.bool(true, "Points",                                           group="Jurik Trend Change 2", inline="jtc2_lbl")
+jtc2_show_labels   = input.bool(true, "Labels",                                           group="Jurik Trend Change 2", inline="jtc2_lbl")
+jtc2_lbl_pos       = input.string("Left", "Pos", options=["Left","Center","Right"],       group="Jurik Trend Change 2", inline="jtc2_lbl")
+jtc2_label_size    = input.string("Tiny", "Size", options=["Tiny","Small","Normal","Large"], group="Jurik Trend Change 2", inline="jtc2_lbl")
+jtc2_mark_candle   = input.bool(false, "Mark Candle",                                      group="Jurik Trend Change 2", inline="jtc2_mark")
+jtc2_mark_style    = input.string("Bar Color", "Style", options=["Bar Color", "Arrow", "Triangle", "Circle", "Diamond", "Bar Color + Arrow", "Bar Color + Triangle"], group="Jurik Trend Change 2", inline="jtc2_mark")
+jtc2_max_signals   = input.int(50, "Max Signals", minval=5, maxval=200, tooltip="Maximum number of historical trend levels to keep on chart", group="Jurik Trend Change 2")
+
+_jtc2_line_style = to_line_style(jtc2_line_style)
+_jtc2_mid_style  = to_line_style(jtc2_mid_style)
+_jtc2_label_sz   = to_label_size(jtc2_label_size)
+
+jtc2_tf_norm = normalize_timeframe(jtc2_timeframe)
+jtc2_jma_expr = jma_calc(get_jma_source(jtc2_src_type, jtc2_len), jtc2_len, jtc2_phase, jtc2_power)
+jtc2_diff = jtc2_jma_expr - nz(jtc2_jma_expr[1])
+jtc2_trend = ta.valuewhen(math.abs(jtc2_diff) > jtc2_min_slope, jtc2_diff, 0) > 0 ? 1 : -1
+jtc2_flip_up_expr = jtc2_trend == 1 and nz(jtc2_trend[1]) == -1
+jtc2_flip_dn_expr = jtc2_trend == -1 and nz(jtc2_trend[1]) == 1
+
+[jtc2_htf_jma_raw, jtc2_htf_high, jtc2_htf_low, jtc2_htf_close, jtc2_htf_flip_up, jtc2_htf_flip_dn, jtc2_htf_trend] = request.security(
+     syminfo.tickerid, jtc2_tf_norm,
+     [jtc2_jma_expr, high, low, close, jtc2_flip_up_expr, jtc2_flip_dn_expr, jtc2_trend],
+     barmerge.gaps_off, barmerge.lookahead_on)
+
+jtc2_is_chart_tf   = jtc2_timeframe == ""
+jtc2_chart_jma     = jtc2_jma_expr         // reuse chart-TF computation (identical args)
+jtc2_chart_diff    = jtc2_diff             // reuse
+jtc2_chart_trend   = jtc2_trend            // reuse
+jtc2_chart_flip_up = jtc2_flip_up_expr     // reuse
+jtc2_chart_flip_dn = jtc2_flip_dn_expr     // reuse
+
+jtc2_track_high  = jtc2_is_chart_tf ? high  : jtc2_htf_high
+jtc2_track_low   = jtc2_is_chart_tf ? low   : jtc2_htf_low
+jtc2_track_close = jtc2_is_chart_tf ? close : jtc2_htf_close
+jtc2_track_trend = jtc2_is_chart_tf ? jtc2_chart_trend : jtc2_htf_trend
+
+var float jtc2_jma_curr = na
+var float jtc2_jma_prev = na
+var int jtc2_jma_bars_since_change = 0
+var float jtc2_htf_jma_smooth = na
+
+_jtc2_jma_changed = ta.change(jtc2_htf_jma_raw) != 0
+if _jtc2_jma_changed
+    jtc2_jma_prev := na(jtc2_htf_jma_smooth[1]) ? jtc2_htf_jma_raw : jtc2_htf_jma_smooth[1]
+    jtc2_jma_curr := jtc2_htf_jma_raw
+    jtc2_jma_bars_since_change := 0
+else
+    jtc2_jma_bars_since_change += 1
+
+var int jtc2_jma_bar_length = 15
+if _jtc2_jma_changed and not na(jtc2_jma_prev)
+    jtc2_jma_bar_length := math.max(jtc2_jma_bars_since_change[1] + 1, 1)
+
+jtc2_htf_jma_smooth := na(jtc2_jma_prev) ? jtc2_htf_jma_raw : (jtc2_jma_prev + (jtc2_jma_curr - jtc2_jma_prev) * math.min(jtc2_jma_bars_since_change + 1, jtc2_jma_bar_length) / jtc2_jma_bar_length)
+
+jtc2_track_jma = jtc2_is_chart_tf ? jtc2_chart_jma : jtc2_htf_jma_smooth
+jtc2_is_newbar = jtc2_is_chart_tf ? true : (ta.change(time(jtc2_tf_norm)) != 0)
+jtc2_flip_up = (jtc2_is_chart_tf ? jtc2_chart_flip_up : jtc2_htf_flip_up) and jtc2_is_newbar
+jtc2_flip_dn = (jtc2_is_chart_tf ? jtc2_chart_flip_dn : jtc2_htf_flip_dn) and jtc2_is_newbar
+
+var int jtc2_htf_period_start = na
+var int jtc2_htf_period_start_prev = na
+jtc2_new_htf_bar = jtc2_is_chart_tf ? ta.change(time) != 0 : jtc2_is_newbar
+if jtc2_new_htf_bar or na(jtc2_htf_period_start)
+    jtc2_htf_period_start_prev := jtc2_htf_period_start
+    jtc2_htf_period_start := bar_index
+
+jtc2_jma_color = jtc2_track_trend == 1 ? jtc2_bull_col : jtc2_track_trend == -1 ? jtc2_bear_col : color.gray
+plot(jtc_enabled and jtc2_show and jtc2_show_jma ? jtc2_track_jma : na, title="JTC 2 JMA", color=jtc2_jma_color, linewidth=jtc2_linewidth)
+
+var line[]  jtc2_high_lines  = array.new_line()
+var line[]  jtc2_low_lines   = array.new_line()
+var line[]  jtc2_mid_lines   = array.new_line()
+var box[]   jtc2_boxes       = array.new_box()
+var label[] jtc2_labels      = array.new_label()
+
+var line  jtc2_prev_high_line  = na
+var line  jtc2_prev_low_line   = na
+var line  jtc2_prev_mid_line   = na
+var box   jtc2_prev_box        = na
+var label jtc2_prev_lbl_high   = na
+var label jtc2_prev_lbl_low    = na
+var int   jtc2_prev_start_bar  = na
+
+if jtc_enabled and jtc2_show and (jtc2_flip_up or jtc2_flip_dn)
+    jtc2_track_high_prev = jtc2_is_chart_tf ? high[1] : jtc2_htf_high[1]
+    jtc2_track_low_prev  = jtc2_is_chart_tf ? low[1]  : jtc2_htf_low[1]
+    jtc2_track_mid_prev  = math.avg(jtc2_track_high_prev, jtc2_track_low_prev)
+    jtc2_start_bar       = jtc2_is_chart_tf ? bar_index - 1 : jtc2_htf_period_start_prev
+    _candle_pts2         = math.abs(jtc2_track_high_prev - jtc2_track_low_prev)
+
+    if not na(jtc2_prev_high_line)
+        line.set_x2(jtc2_prev_high_line, jtc2_start_bar)
+        line.set_extend(jtc2_prev_high_line, extend.none)
+    if not na(jtc2_prev_low_line)
+        line.set_x2(jtc2_prev_low_line, jtc2_start_bar)
+        line.set_extend(jtc2_prev_low_line, extend.none)
+    if not na(jtc2_prev_mid_line)
+        line.set_x2(jtc2_prev_mid_line, jtc2_start_bar)
+        line.set_extend(jtc2_prev_mid_line, extend.none)
+    if not na(jtc2_prev_box)
+        box.set_right(jtc2_prev_box, jtc2_start_bar)
+    if jtc2_lbl_pos == "Right"
+        if not na(jtc2_prev_lbl_high)
+            label.set_x(jtc2_prev_lbl_high, jtc2_start_bar)
+        if not na(jtc2_prev_lbl_low)
+            label.set_x(jtc2_prev_lbl_low, jtc2_start_bar)
+    else if jtc2_lbl_pos == "Center" and not na(jtc2_prev_start_bar)
+        _prev_mid_x2 = math.round(math.avg(jtc2_prev_start_bar, jtc2_start_bar))
+        if not na(jtc2_prev_lbl_high)
+            label.set_x(jtc2_prev_lbl_high, _prev_mid_x2)
+        if not na(jtc2_prev_lbl_low)
+            label.set_x(jtc2_prev_lbl_low, _prev_mid_x2)
+
+    _draw_this2 = (jtc2_flip_up and jtc2_show_bull) or (jtc2_flip_dn and jtc2_show_bear)
+    _line_col2 = jtc2_flip_up ? jtc2_bull_col : jtc2_bear_col
+    _fill_col2 = color.new(_line_col2, jtc2_fill_trans)
+    _mid_col2  = jtc2_mid_col_same ? _line_col2 : jtc2_mid_col_custom
+
+    line _new_high_line2 = na
+    line _new_low_line2  = na
+    if _draw_this2 and jtc2_show_lines
+        _new_high_line2 := line.new(jtc2_start_bar, jtc2_track_high_prev, bar_index + 1, jtc2_track_high_prev,
+             xloc=xloc.bar_index, extend=extend.right,
+             color=_line_col2, width=jtc2_linewidth, style=_jtc2_line_style)
+        _new_low_line2 := line.new(jtc2_start_bar, jtc2_track_low_prev, bar_index + 1, jtc2_track_low_prev,
+             xloc=xloc.bar_index, extend=extend.right,
+             color=_line_col2, width=jtc2_linewidth, style=_jtc2_line_style)
+
+    line _new_mid_line2 = na
+    if _draw_this2 and jtc2_show_mid
+        _new_mid_line2 := line.new(jtc2_start_bar, jtc2_track_mid_prev, bar_index + 1, jtc2_track_mid_prev,
+             xloc=xloc.bar_index, extend=extend.right,
+             color=_mid_col2, width=jtc2_linewidth, style=_jtc2_mid_style)
+
+    box _new_box2 = na
+    if _draw_this2 and jtc2_show_fill
+        _new_box2 := box.new(jtc2_start_bar, jtc2_track_high_prev, bar_index + 1, jtc2_track_low_prev,
+             border_color=na, bgcolor=_fill_col2)
+
+    if not na(_new_high_line2)
+        array.push(jtc2_high_lines, _new_high_line2)
+    if not na(_new_low_line2)
+        array.push(jtc2_low_lines,  _new_low_line2)
+    if not na(_new_mid_line2)
+        array.push(jtc2_mid_lines, _new_mid_line2)
+    if not na(_new_box2)
+        array.push(jtc2_boxes, _new_box2)
+
+    while array.size(jtc2_high_lines) > jtc2_max_signals
+        line.delete(array.shift(jtc2_high_lines))
+    while array.size(jtc2_low_lines) > jtc2_max_signals
+        line.delete(array.shift(jtc2_low_lines))
+    while array.size(jtc2_mid_lines) > jtc2_max_signals
+        line.delete(array.shift(jtc2_mid_lines))
+    while array.size(jtc2_boxes) > jtc2_max_signals
+        box.delete(array.shift(jtc2_boxes))
+
+    jtc2_prev_high_line := _new_high_line2
+    jtc2_prev_low_line  := _new_low_line2
+    jtc2_prev_mid_line  := _new_mid_line2
+    jtc2_prev_box       := _new_box2
+    jtc2_prev_start_bar := jtc2_start_bar
+
+    _pts_str2   = jtc2_show_pts ? str.tostring(_candle_pts2, format.mintick) + " pts" : ""
+    _lbl_h_txt2 = jtc2_flip_dn and jtc2_show_pts ? (jtc2_show_labels ? "JTC 2 H (" + _pts_str2 + ")" : _pts_str2) : (jtc2_show_labels ? "JTC 2 H" : "")
+    _lbl_l_txt2 = jtc2_flip_up and jtc2_show_pts ? (jtc2_show_labels ? "JTC 2 L (" + _pts_str2 + ")" : _pts_str2) : (jtc2_show_labels ? "JTC 2 L" : "")
+
+    label _lbl_high2 = na
+    label _lbl_low2  = na
+
+    if _draw_this2 and _lbl_h_txt2 != ""
+        _lbl_y_high2 = jtc2_track_high_prev + labelOffset
+        _lbl_high2 := label.new(jtc2_start_bar, _lbl_y_high2, _lbl_h_txt2,
+             color=color.new(color.black, 100), textcolor=_line_col2,
+             style=label.style_label_down, size=_jtc2_label_sz)
+        array.push(jtc2_labels, _lbl_high2)
+
+    if _draw_this2 and _lbl_l_txt2 != ""
+        _lbl_y_low2 = jtc2_track_low_prev - labelOffset
+        _lbl_low2 := label.new(jtc2_start_bar, _lbl_y_low2, _lbl_l_txt2,
+             color=color.new(color.black, 100), textcolor=_line_col2,
+             style=label.style_label_up, size=_jtc2_label_sz)
+        array.push(jtc2_labels, _lbl_low2)
+
+    while array.size(jtc2_labels) > jtc2_max_signals * 2
+        label.delete(array.shift(jtc2_labels))
+
+    jtc2_prev_lbl_high := _lbl_high2
+    jtc2_prev_lbl_low  := _lbl_low2
+
+if jtc_enabled and jtc2_show
+    if not na(jtc2_prev_box)
+        box.set_right(jtc2_prev_box, bar_index)
+    if jtc2_lbl_pos == "Right"
+        if not na(jtc2_prev_lbl_high)
+            label.set_x(jtc2_prev_lbl_high, bar_index)
+        if not na(jtc2_prev_lbl_low)
+            label.set_x(jtc2_prev_lbl_low, bar_index)
+    else if jtc2_lbl_pos == "Center" and not na(jtc2_prev_start_bar)
+        _curr_mid_x2 = math.round(math.avg(jtc2_prev_start_bar, bar_index))
+        if not na(jtc2_prev_lbl_high)
+            label.set_x(jtc2_prev_lbl_high, _curr_mid_x2)
+        if not na(jtc2_prev_lbl_low)
+            label.set_x(jtc2_prev_lbl_low, _curr_mid_x2)
+
+alertcondition(jtc_enabled and jtc2_show and jtc2_show_bull and jtc2_flip_up, title="JTC 2 Bullish Trend Change", message="{{ticker}} — JTC 2 Trend changed to BULLISH on {{interval}}")
+alertcondition(jtc_enabled and jtc2_show and jtc2_show_bear and jtc2_flip_dn, title="JTC 2 Bearish Trend Change", message="{{ticker}} — JTC 2 Trend changed to BEARISH on {{interval}}")
+
+jtc2_mark_active   = jtc_enabled and jtc2_show and jtc2_mark_candle
+jtc2_mark_is_bar   = jtc2_mark_active and (jtc2_mark_style == "Bar Color" or jtc2_mark_style == "Bar Color + Arrow" or jtc2_mark_style == "Bar Color + Triangle")
+jtc2_mark_arrow_up = jtc2_mark_active and jtc2_show_bull and (jtc2_mark_style == "Arrow" or jtc2_mark_style == "Bar Color + Arrow") and jtc2_flip_up
+jtc2_mark_arrow_dn = jtc2_mark_active and jtc2_show_bear and (jtc2_mark_style == "Arrow" or jtc2_mark_style == "Bar Color + Arrow") and jtc2_flip_dn
+jtc2_mark_tri_up   = jtc2_mark_active and jtc2_show_bull and (jtc2_mark_style == "Triangle" or jtc2_mark_style == "Bar Color + Triangle") and jtc2_flip_up
+jtc2_mark_tri_dn   = jtc2_mark_active and jtc2_show_bear and (jtc2_mark_style == "Triangle" or jtc2_mark_style == "Bar Color + Triangle") and jtc2_flip_dn
+jtc2_mark_cir_up   = jtc2_mark_active and jtc2_show_bull and jtc2_mark_style == "Circle" and jtc2_flip_up
+jtc2_mark_cir_dn   = jtc2_mark_active and jtc2_show_bear and jtc2_mark_style == "Circle" and jtc2_flip_dn
+jtc2_mark_dia_up   = jtc2_mark_active and jtc2_show_bull and jtc2_mark_style == "Diamond" and jtc2_flip_up
+jtc2_mark_dia_dn   = jtc2_mark_active and jtc2_show_bear and jtc2_mark_style == "Diamond" and jtc2_flip_dn
+
+plotshape(jtc2_mark_arrow_up, title="JTC 2 Bullish Arrow",    style=shape.arrowup,      location=location.belowbar, color=jtc2_bull_col, size=size.small)
+plotshape(jtc2_mark_arrow_dn, title="JTC 2 Bearish Arrow",    style=shape.arrowdown,    location=location.abovebar, color=jtc2_bear_col, size=size.small)
+plotshape(jtc2_mark_tri_up,   title="JTC 2 Bullish Triangle", style=shape.triangleup,  location=location.belowbar, color=jtc2_bull_col, size=size.small)
+plotshape(jtc2_mark_tri_dn,   title="JTC 2 Bearish Triangle", style=shape.triangledown, location=location.abovebar, color=jtc2_bear_col, size=size.small)
+plotshape(jtc2_mark_cir_up,   title="JTC 2 Bullish Circle",   style=shape.circle,        location=location.belowbar, color=jtc2_bull_col, size=size.small)
+plotshape(jtc2_mark_cir_dn,   title="JTC 2 Bearish Circle",   style=shape.circle,        location=location.abovebar, color=jtc2_bear_col, size=size.small)
+plotshape(jtc2_mark_dia_up,   title="JTC 2 Bullish Diamond",  style=shape.diamond,       location=location.belowbar, color=jtc2_bull_col, size=size.small)
+plotshape(jtc2_mark_dia_dn,   title="JTC 2 Bearish Diamond",  style=shape.diamond,       location=location.abovebar, color=jtc2_bear_col, size=size.small)
+
+// ── Trend Change Bar Color (Prioritizing JTC 1 > JTC 2) ──────────────────────
+color trend_change_bar_color = na
+if jtc_enabled
+    if jtc2_mark_is_bar
+        if jtc2_show_bull and jtc2_flip_up
+            trend_change_bar_color := jtc2_bull_col
+        else if jtc2_show_bear and jtc2_flip_dn
+            trend_change_bar_color := jtc2_bear_col
+    if jtc1_mark_is_bar
+        if jtc1_show_bull and jtc1_flip_up
+            trend_change_bar_color := jtc1_bull_col
+        else if jtc1_show_bear and jtc1_flip_dn
+            trend_change_bar_color := jtc1_bear_col
+
+barcolor(trend_change_bar_color, title="Trend Change Candle Color")
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Mark Timeframe  (OHLC horizontal lines for a higher timeframe)
+// Each HTF candle draws lines at its Open / High / Low / Close.
+// Lines span the HTF candle's duration; the active candle extends to the right.
+// ─────────────────────────────────────────────────────────────────────────────
+
+// ── Shared Candle Zones Style ─────────────────────────────────────────────────
+cz_open_col   = input.color(color.rgb(255, 200,  50), "O",                                    group="Candle Zones", inline="cz_colors")
+cz_high_col   = input.color(color.rgb(0,   220, 100), "H",                                    group="Candle Zones", inline="cz_colors")
+cz_low_col    = input.color(color.rgb(255,  60,  80), "L",                                    group="Candle Zones", inline="cz_colors")
+cz_close_col  = input.color(color.rgb(180, 120, 255), "C",                                    group="Candle Zones", inline="cz_colors")
+cz_mid_col    = input.color(color.rgb(255, 200,  50), "Mid",                                  group="Candle Zones", inline="cz_colors")
+cz_line_width = input.int(1,         "Width",    minval=1, maxval=5,                           group="Candle Zones", inline="cz_style")
+cz_line_style = input.string("Solid",  "Style",  options=["Solid","Dashed","Dotted"],          group="Candle Zones", inline="cz_style")
+cz_mid_style  = input.string("Dashed", "Mid",    options=["Solid","Dashed","Dotted"],          group="Candle Zones", inline="cz_style")
+cz_fill_col   = input.color(color.rgb(128, 128, 128), "Fill",                                 group="Candle Zones", inline="cz_fill")
+cz_fill_trans = input.int(80,        "Transparency", minval=0, maxval=100,                     group="Candle Zones", inline="cz_fill")
+cz_lbl_pos    = input.string("Left",  "Label Pos",  options=["Left","Center","Right"],         group="Candle Zones", inline="cz_lbl")
+cz_lbl_size   = input.string("Tiny",  "Size",       options=["Tiny","Small","Normal","Large"], group="Candle Zones", inline="cz_lbl")
+
+_cz_ls     = to_line_style(cz_line_style)
+_cz_mid_ls = to_line_style(cz_mid_style)
+_cz_lbl_sz = to_label_size(cz_lbl_size)
+
+// ── Mark Timeframe ────────────────────────────────────────────────────────────
+mtf_show        = input.bool(false,  "Show Mark Timeframe",                                    group="Candle Zones", inline="mtf_main")
+mtf_timeframe   = input.timeframe("5", "Timeframe",                                            group="Candle Zones", inline="mtf_main")
+mtf_show_open   = input.bool(true,   "Open",                                                   group="Candle Zones", inline="mtf_show")
+mtf_show_high   = input.bool(true,   "High",                                                   group="Candle Zones", inline="mtf_show")
+mtf_show_low    = input.bool(true,   "Low",                                                    group="Candle Zones", inline="mtf_show")
+mtf_show_close  = input.bool(false,  "Close",                                                  group="Candle Zones", inline="mtf_show")
+mtf_max_lines   = input.int(50,  "Max Lines", minval=5, maxval=500, tooltip="Max historical HTF candle lines to keep on chart", group="Candle Zones")
+mtf_show_labels = input.bool(true,   "Price Labels",                                           group="Candle Zones", inline="mtf_lbl")
+mtf_lbl_o       = input.bool(true,   "O",                                                      group="Candle Zones", inline="mtf_lbl_each")
+mtf_lbl_h       = input.bool(true,   "H",                                                      group="Candle Zones", inline="mtf_lbl_each")
+mtf_lbl_l       = input.bool(true,   "L",                                                      group="Candle Zones", inline="mtf_lbl_each")
+mtf_lbl_c       = input.bool(false,  "C",                                                      group="Candle Zones", inline="mtf_lbl_each")
+
+mtf_tf_norm = normalize_timeframe(mtf_timeframe)
+
+[mtf_o, mtf_h, mtf_l, mtf_c] = request.security(syminfo.tickerid, mtf_tf_norm,
+     [open, high, low, close], barmerge.gaps_off, barmerge.lookahead_on)
+
+mtf_new_bar = ta.change(time(mtf_tf_norm)) != 0
+
+var line[] _mtf_open_lines  = array.new_line()
+var line[] _mtf_high_lines  = array.new_line()
+var line[] _mtf_low_lines   = array.new_line()
+var line[] _mtf_close_lines = array.new_line()
+
+var label[] _mtf_open_labels  = array.new_label()
+var label[] _mtf_high_labels  = array.new_label()
+var label[] _mtf_low_labels   = array.new_label()
+var label[] _mtf_close_labels = array.new_label()
+
+var line  _mtf_prev_o     = na
+var line  _mtf_prev_h     = na
+var line  _mtf_prev_l     = na
+var line  _mtf_prev_c     = na
+var label _mtf_prev_lbl_o = na
+var label _mtf_prev_lbl_h = na
+var label _mtf_prev_lbl_l = na
+var label _mtf_prev_lbl_c = na
+var int   _mtf_prev_bar_start = na
+
+if cz_enabled and mtf_show and mtf_new_bar
+    // ── Close previous period's lines ────────────────────────────────────────
+    if not na(_mtf_prev_o)
+        line.set_x2(_mtf_prev_o,    bar_index - 1)
+        line.set_extend(_mtf_prev_o,    extend.none)
+    if not na(_mtf_prev_h)
+        line.set_x2(_mtf_prev_h,    bar_index - 1)
+        line.set_extend(_mtf_prev_h,    extend.none)
+    if not na(_mtf_prev_l)
+        line.set_x2(_mtf_prev_l,    bar_index - 1)
+        line.set_extend(_mtf_prev_l,    extend.none)
+    if not na(_mtf_prev_c)
+        line.set_x2(_mtf_prev_c,    bar_index - 1)
+        line.set_extend(_mtf_prev_c,    extend.none)
+
+    // ── Finalise previous period's label positions ───────────────────────────
+    if mtf_show_labels and not na(_mtf_prev_bar_start)
+        _prev_end = bar_index - 1
+        _prev_mid = math.round(math.avg(_mtf_prev_bar_start, _prev_end))
+        _prev_lbl_x = cz_lbl_pos == "Right" ? _prev_end : cz_lbl_pos == "Center" ? _prev_mid : _mtf_prev_bar_start
+        if not na(_mtf_prev_lbl_o)
+            label.set_x(_mtf_prev_lbl_o, _prev_lbl_x)
+        if not na(_mtf_prev_lbl_h)
+            label.set_x(_mtf_prev_lbl_h, _prev_lbl_x)
+        if not na(_mtf_prev_lbl_l)
+            label.set_x(_mtf_prev_lbl_l, _prev_lbl_x)
+        if not na(_mtf_prev_lbl_c)
+            label.set_x(_mtf_prev_lbl_c, _prev_lbl_x)
+
+    // ── Draw new period's lines extending right ───────────────────────────────
+    line _new_o = na
+    line _new_h = na
+    line _new_l = na
+    line _new_c = na
+
+    if mtf_show_open
+        _new_o := line.new(bar_index, mtf_o, bar_index + 1, mtf_o,
+             xloc=xloc.bar_index, extend=extend.right,
+             color=cz_open_col,  width=cz_line_width, style=_cz_ls)
+        array.push(_mtf_open_lines,  _new_o)
+
+    if mtf_show_high
+        _new_h := line.new(bar_index, mtf_h, bar_index + 1, mtf_h,
+             xloc=xloc.bar_index, extend=extend.right,
+             color=cz_high_col,  width=cz_line_width, style=_cz_ls)
+        array.push(_mtf_high_lines,  _new_h)
+
+    if mtf_show_low
+        _new_l := line.new(bar_index, mtf_l, bar_index + 1, mtf_l,
+             xloc=xloc.bar_index, extend=extend.right,
+             color=cz_low_col,   width=cz_line_width, style=_cz_ls)
+        array.push(_mtf_low_lines,   _new_l)
+
+    if mtf_show_close
+        _new_c := line.new(bar_index, mtf_c, bar_index + 1, mtf_c,
+             xloc=xloc.bar_index, extend=extend.right,
+             color=cz_close_col, width=cz_line_width, style=_cz_ls)
+        array.push(_mtf_close_lines, _new_c)
+
+    _mtf_prev_o := _new_o
+    _mtf_prev_h := _new_h
+    _mtf_prev_l := _new_l
+    _mtf_prev_c := _new_c
+
+    // ── Draw price labels for new period ─────────────────────────────────────
+    label _new_lbl_o = na
+    label _new_lbl_h = na
+    label _new_lbl_l = na
+    label _new_lbl_c = na
+
+    if mtf_show_labels
+        _lbl_x_new = bar_index   // starts at left; updated every bar for right/center
+        if mtf_show_open and mtf_lbl_o
+            _new_lbl_o := label.new(_lbl_x_new, mtf_o,
+                 str.tostring(mtf_o, format.mintick),
+                 color=color.new(color.black, 100), textcolor=cz_open_col,
+                 style=label.style_label_down, size=_cz_lbl_sz)
+            array.push(_mtf_open_labels, _new_lbl_o)
+        if mtf_show_high and mtf_lbl_h
+            _new_lbl_h := label.new(_lbl_x_new, mtf_h,
+                 str.tostring(mtf_h, format.mintick),
+                 color=color.new(color.black, 100), textcolor=cz_high_col,
+                 style=label.style_label_down, size=_cz_lbl_sz)
+            array.push(_mtf_high_labels, _new_lbl_h)
+        if mtf_show_low and mtf_lbl_l
+            _new_lbl_l := label.new(_lbl_x_new, mtf_l,
+                 str.tostring(mtf_l, format.mintick),
+                 color=color.new(color.black, 100), textcolor=cz_low_col,
+                 style=label.style_label_up, size=_cz_lbl_sz)
+            array.push(_mtf_low_labels, _new_lbl_l)
+        if mtf_show_close and mtf_lbl_c
+            _new_lbl_c := label.new(_lbl_x_new, mtf_c + labelOffset,
+                 str.tostring(mtf_c, format.mintick),
+                 color=color.new(color.black, 100), textcolor=cz_close_col,
+                 style=label.style_label_down, size=_cz_lbl_sz)
+            array.push(_mtf_close_labels, _new_lbl_c)
+
+    _mtf_prev_lbl_o    := _new_lbl_o
+    _mtf_prev_lbl_h    := _new_lbl_h
+    _mtf_prev_lbl_l    := _new_lbl_l
+    _mtf_prev_lbl_c    := _new_lbl_c
+    _mtf_prev_bar_start := bar_index
+
+    // ── Trim old lines ────────────────────────────────────────────────────────
+    while array.size(_mtf_open_lines)  > mtf_max_lines
+        line.delete(array.shift(_mtf_open_lines))
+    while array.size(_mtf_high_lines)  > mtf_max_lines
+        line.delete(array.shift(_mtf_high_lines))
+    while array.size(_mtf_low_lines)   > mtf_max_lines
+        line.delete(array.shift(_mtf_low_lines))
+    while array.size(_mtf_close_lines) > mtf_max_lines
+        line.delete(array.shift(_mtf_close_lines))
+
+    // ── Trim old labels ───────────────────────────────────────────────────────
+    while array.size(_mtf_open_labels)  > mtf_max_lines
+        label.delete(array.shift(_mtf_open_labels))
+    while array.size(_mtf_high_labels)  > mtf_max_lines
+        label.delete(array.shift(_mtf_high_labels))
+    while array.size(_mtf_low_labels)   > mtf_max_lines
+        label.delete(array.shift(_mtf_low_labels))
+    while array.size(_mtf_close_labels) > mtf_max_lines
+        label.delete(array.shift(_mtf_close_labels))
+
+// Keep active period's High/Low/Close lines & labels updated to current bar edge
+// so they grow in real-time as the HTF candle develops
+if cz_enabled and mtf_show
+    if not na(_mtf_prev_h) and mtf_show_high
+        line.set_y1(_mtf_prev_h, mtf_h)
+        line.set_y2(_mtf_prev_h, mtf_h)
+    if not na(_mtf_prev_l) and mtf_show_low
+        line.set_y1(_mtf_prev_l, mtf_l)
+        line.set_y2(_mtf_prev_l, mtf_l)
+    if not na(_mtf_prev_c) and mtf_show_close
+        line.set_y1(_mtf_prev_c, mtf_c)
+        line.set_y2(_mtf_prev_c, mtf_c)
+
+    // Update active labels: price value + x position
+    if mtf_show_labels and not na(_mtf_prev_bar_start)
+        _curr_end = bar_index
+        _curr_mid = math.round(math.avg(_mtf_prev_bar_start, _curr_end))
+        _lbl_x = cz_lbl_pos == "Right" ? _curr_end : cz_lbl_pos == "Center" ? _curr_mid : _mtf_prev_bar_start
+        if not na(_mtf_prev_lbl_o) and mtf_show_open and mtf_lbl_o
+            label.set_x(_mtf_prev_lbl_o, _lbl_x)
+            label.set_y(_mtf_prev_lbl_o, mtf_o)
+            label.set_text(_mtf_prev_lbl_o, str.tostring(mtf_o, format.mintick))
+        if not na(_mtf_prev_lbl_h) and mtf_show_high and mtf_lbl_h
+            label.set_x(_mtf_prev_lbl_h, _lbl_x)
+            label.set_y(_mtf_prev_lbl_h, mtf_h)
+            label.set_text(_mtf_prev_lbl_h, str.tostring(mtf_h, format.mintick))
+        if not na(_mtf_prev_lbl_l) and mtf_show_low and mtf_lbl_l
+            label.set_x(_mtf_prev_lbl_l, _lbl_x)
+            label.set_y(_mtf_prev_lbl_l, mtf_l)
+            label.set_text(_mtf_prev_lbl_l, str.tostring(mtf_l, format.mintick))
+        if not na(_mtf_prev_lbl_c) and mtf_show_close and mtf_lbl_c
+            label.set_x(_mtf_prev_lbl_c, _lbl_x)
+            label.set_y(_mtf_prev_lbl_c, mtf_c + labelOffset)
+            label.set_text(_mtf_prev_lbl_c, str.tostring(mtf_c, format.mintick))
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Last Candle Zone
+// Marks the last candle of a specified Candle TF before each Reference TF period (e.g. last 5m candle of each 1h).
+// Fill zone = that candle's H→L, spans forward through the Reference TF period.
+// ─────────────────────────────────────────────────────────────────────────────
+
+// ── Last Candle Zone ──────────────────────────────────────────────────────────
+lcz_show             = input.bool(true,  "Show Last Candle Zone",                              group="Candle Zones", inline="lcz_main")
+lcz_ref_timeframe    = input.timeframe("60", "Ref TF",                                        group="Candle Zones", inline="lcz_main", tooltip="The period/cycle timeframe (e.g. 60 = 1 Hour, 1D = 1 Day). When this TF opens a new bar, a new zone begins.")
+lcz_candle_timeframe = input.timeframe("5",  "Candle TF",                                     group="Candle Zones", inline="lcz_main", tooltip="The timeframe of the candle to capture (e.g. 5m, 15m, or empty for Chart TF). Captures the last candle of this TF before each Reference TF boundary.")
+lcz_show_open        = input.bool(false, "O",                                                  group="Candle Zones", inline="lcz_lines")
+lcz_show_high        = input.bool(true,  "H",                                                  group="Candle Zones", inline="lcz_lines")
+lcz_show_low         = input.bool(true,  "L",                                                  group="Candle Zones", inline="lcz_lines")
+lcz_show_close       = input.bool(false, "C",                                                  group="Candle Zones", inline="lcz_lines")
+lcz_show_mid         = input.bool(false, "Mid",                                                group="Candle Zones", inline="lcz_lines")
+lcz_show_fill        = input.bool(true,  "Fill Zone",                                          group="Candle Zones", inline="lcz_fill")
+lcz_show_lbl         = input.bool(true,  "Label",                                              group="Candle Zones", inline="lcz_fill")
+lcz_max_zones        = input.int(20,  "Max Zones", minval=1, maxval=100, tooltip="Maximum historical zones to keep on chart", group="Candle Zones")
+
+
+lcz_ref_tf_norm    = normalize_timeframe(lcz_ref_timeframe)
+lcz_candle_tf_norm = normalize_timeframe(lcz_candle_timeframe)
+
+lcz_is_chart_candle_tf = lcz_candle_timeframe == "" or lcz_candle_tf_norm == timeframe.period
+
+[lcz_c_htf_open_prev, lcz_c_htf_high_prev, lcz_c_htf_low_prev, lcz_c_htf_close_prev] = request.security(
+     syminfo.tickerid, lcz_candle_tf_norm != "" ? lcz_candle_tf_norm : timeframe.period,
+     [open[1], high[1], low[1], close[1]], barmerge.gaps_off, barmerge.lookahead_on)
+
+// Detect the start of a new Reference HTF bar
+lcz_new_htf_bar = ta.change(time(lcz_ref_tf_norm != "" ? lcz_ref_tf_norm : timeframe.period)) != 0
+
+// State vars
+var line  _lcz_o_line   = na
+var line  _lcz_h_line   = na
+var line  _lcz_l_line   = na
+var line  _lcz_c_line   = na
+var line  _lcz_mid_line = na
+var box   _lcz_box      = na
+var label _lcz_lbl_o    = na
+var label _lcz_lbl_h    = na
+var label _lcz_lbl_l    = na
+var label _lcz_lbl_c    = na
+
+var line[]  _lcz_o_lines   = array.new_line()
+var line[]  _lcz_h_lines   = array.new_line()
+var line[]  _lcz_l_lines   = array.new_line()
+var line[]  _lcz_c_lines   = array.new_line()
+var line[]  _lcz_mid_lines = array.new_line()
+var box[]   _lcz_boxes     = array.new_box()
+var label[] _lcz_labels    = array.new_label()
+
+if cz_enabled and lcz_show and lcz_new_htf_bar
+    _lcz_ref_tf_active = lcz_ref_tf_norm != "" ? lcz_ref_tf_norm : timeframe.period
+    _lcz_t1 = time(_lcz_ref_tf_active)
+    _lcz_sec = timeframe.in_seconds(_lcz_ref_tf_active)
+    _lcz_t2 = nz(time_close(_lcz_ref_tf_active), _lcz_t1 + _lcz_sec * 1000)
+    _lcz_mid_t = math.round(math.avg(_lcz_t1, _lcz_t2))
+
+    // The last candle of Candle TF before this new Reference HTF bar
+    _lcz_O   = lcz_is_chart_candle_tf ? open[1]  : lcz_c_htf_open_prev
+    _lcz_H   = lcz_is_chart_candle_tf ? high[1]  : lcz_c_htf_high_prev
+    _lcz_L   = lcz_is_chart_candle_tf ? low[1]   : lcz_c_htf_low_prev
+    _lcz_C   = lcz_is_chart_candle_tf ? close[1] : lcz_c_htf_close_prev
+    _lcz_mid_val = math.avg(_lcz_H, _lcz_L)
+
+    // ── Ensure previous zone lines & box align neatly at this bar boundary ───
+    if not na(_lcz_o_line)
+        line.set_x2(_lcz_o_line, _lcz_t1)
+    if not na(_lcz_h_line)
+        line.set_x2(_lcz_h_line, _lcz_t1)
+    if not na(_lcz_l_line)
+        line.set_x2(_lcz_l_line, _lcz_t1)
+    if not na(_lcz_c_line)
+        line.set_x2(_lcz_c_line, _lcz_t1)
+    if not na(_lcz_mid_line)
+        line.set_x2(_lcz_mid_line, _lcz_t1)
+    if not na(_lcz_box)
+        box.set_right(_lcz_box, _lcz_t1)
+
+    // ── Draw new zone spanning across the entire upcoming Reference period ───
+    line _new_lcz_o = na
+    if lcz_show_open
+        _new_lcz_o := line.new(_lcz_t1, _lcz_O, _lcz_t2, _lcz_O,
+             xloc=xloc.bar_time, extend=extend.none,
+             color=cz_open_col, width=cz_line_width, style=_cz_ls)
+        array.push(_lcz_o_lines, _new_lcz_o)
+
+    line _new_lcz_h = na
+    if lcz_show_high
+        _new_lcz_h := line.new(_lcz_t1, _lcz_H, _lcz_t2, _lcz_H,
+             xloc=xloc.bar_time, extend=extend.none,
+             color=cz_high_col, width=cz_line_width, style=_cz_ls)
+        array.push(_lcz_h_lines, _new_lcz_h)
+
+    line _new_lcz_l = na
+    if lcz_show_low
+        _new_lcz_l := line.new(_lcz_t1, _lcz_L, _lcz_t2, _lcz_L,
+             xloc=xloc.bar_time, extend=extend.none,
+             color=cz_low_col, width=cz_line_width, style=_cz_ls)
+        array.push(_lcz_l_lines, _new_lcz_l)
+
+    line _new_lcz_c = na
+    if lcz_show_close
+        _new_lcz_c := line.new(_lcz_t1, _lcz_C, _lcz_t2, _lcz_C,
+             xloc=xloc.bar_time, extend=extend.none,
+             color=cz_close_col, width=cz_line_width, style=_cz_ls)
+        array.push(_lcz_c_lines, _new_lcz_c)
+
+    line _new_lcz_mid = na
+    if lcz_show_mid
+        _new_lcz_mid := line.new(_lcz_t1, _lcz_mid_val, _lcz_t2, _lcz_mid_val,
+             xloc=xloc.bar_time, extend=extend.none,
+             color=cz_mid_col, width=cz_line_width, style=_cz_mid_ls)
+        array.push(_lcz_mid_lines, _new_lcz_mid)
+
+    box _new_lcz_box = na
+    if lcz_show_fill
+        _new_lcz_box := box.new(_lcz_t1, _lcz_H, _lcz_t2, _lcz_L,
+             xloc=xloc.bar_time, border_color=na,
+             bgcolor=color.new(cz_fill_col, cz_fill_trans))
+        array.push(_lcz_boxes, _new_lcz_box)
+
+    label _new_lcz_lbl_o = na
+    label _new_lcz_lbl_h = na
+    label _new_lcz_lbl_l = na
+    label _new_lcz_lbl_c = na
+    if lcz_show_lbl
+        _lcz_lbl_x = cz_lbl_pos == "Right" ? _lcz_t2 : cz_lbl_pos == "Center" ? _lcz_mid_t : _lcz_t1
+        if lcz_show_open
+            _new_lcz_lbl_o := label.new(_lcz_lbl_x, _lcz_O,
+                 "PO " + str.tostring(_lcz_O, format.mintick),
+                 xloc=xloc.bar_time,
+                 color=color.new(color.black, 100), textcolor=cz_open_col,
+                 style=label.style_label_down, size=_cz_lbl_sz)
+            array.push(_lcz_labels, _new_lcz_lbl_o)
+        if lcz_show_high
+            _new_lcz_lbl_h := label.new(_lcz_lbl_x, _lcz_H + labelOffset,
+                 "PH " + str.tostring(_lcz_H, format.mintick),
+                 xloc=xloc.bar_time,
+                 color=color.new(color.black, 100), textcolor=cz_high_col,
+                 style=label.style_label_down, size=_cz_lbl_sz)
+            array.push(_lcz_labels, _new_lcz_lbl_h)
+        if lcz_show_low
+            _new_lcz_lbl_l := label.new(_lcz_lbl_x, _lcz_L - labelOffset,
+                 "PL " + str.tostring(_lcz_L, format.mintick),
+                 xloc=xloc.bar_time,
+                 color=color.new(color.black, 100), textcolor=cz_low_col,
+                 style=label.style_label_up, size=_cz_lbl_sz)
+            array.push(_lcz_labels, _new_lcz_lbl_l)
+        if lcz_show_close
+            _new_lcz_lbl_c := label.new(_lcz_lbl_x, _lcz_C,
+                 "PC " + str.tostring(_lcz_C, format.mintick),
+                 xloc=xloc.bar_time,
+                 color=color.new(color.black, 100), textcolor=cz_close_col,
+                 style=label.style_label_down, size=_cz_lbl_sz)
+            array.push(_lcz_labels, _new_lcz_lbl_c)
+
+    _lcz_o_line   := _new_lcz_o
+    _lcz_h_line   := _new_lcz_h
+    _lcz_l_line   := _new_lcz_l
+    _lcz_c_line   := _new_lcz_c
+    _lcz_mid_line := _new_lcz_mid
+    _lcz_box      := _new_lcz_box
+    _lcz_lbl_o    := _new_lcz_lbl_o
+    _lcz_lbl_h    := _new_lcz_lbl_h
+    _lcz_lbl_l    := _new_lcz_lbl_l
+    _lcz_lbl_c    := _new_lcz_lbl_c
+
+    // Trim old objects
+    while array.size(_lcz_o_lines)   > lcz_max_zones
+        line.delete(array.shift(_lcz_o_lines))
+    while array.size(_lcz_h_lines)   > lcz_max_zones
+        line.delete(array.shift(_lcz_h_lines))
+    while array.size(_lcz_l_lines)   > lcz_max_zones
+        line.delete(array.shift(_lcz_l_lines))
+    while array.size(_lcz_c_lines)   > lcz_max_zones
+        line.delete(array.shift(_lcz_c_lines))
+    while array.size(_lcz_mid_lines) > lcz_max_zones
+        line.delete(array.shift(_lcz_mid_lines))
+    while array.size(_lcz_boxes)     > lcz_max_zones
+        box.delete(array.shift(_lcz_boxes))
+    while array.size(_lcz_labels)    > lcz_max_zones * 4
+        label.delete(array.shift(_lcz_labels))
+
+// ─────────────────────────────────────────────────────────────────────────────
+// First Candle Zone
+// Marks the first candle of a specified Candle TF in each Reference TF period (e.g. first 5m candle of each 1h or 1D).
+// Fill zone = that candle's H→L, spans forward through the Reference TF period.
+// ─────────────────────────────────────────────────────────────────────────────
+
+// ── First Candle Zone ─────────────────────────────────────────────────────────
+fcz_show             = input.bool(true,  "Show First Candle Zone",                             group="Candle Zones", inline="fcz_main")
+fcz_ref_timeframe    = input.timeframe("60", "Ref TF",                                        group="Candle Zones", inline="fcz_main", tooltip="The period/cycle timeframe (e.g. 60 = 1 Hour, 1D = 1 Day). When this TF opens a new bar, a new zone begins.")
+fcz_candle_timeframe = input.timeframe("5",  "Candle TF",                                     group="Candle Zones", inline="fcz_main", tooltip="The timeframe of the candle to capture (e.g. 5m, 15m, or empty for Chart TF). Captures the first candle of this TF in each Reference TF period.")
+fcz_show_open        = input.bool(false, "O",                                                  group="Candle Zones", inline="fcz_lines")
+fcz_show_high        = input.bool(true,  "H",                                                  group="Candle Zones", inline="fcz_lines")
+fcz_show_low         = input.bool(true,  "L",                                                  group="Candle Zones", inline="fcz_lines")
+fcz_show_close       = input.bool(false, "C",                                                  group="Candle Zones", inline="fcz_lines")
+fcz_show_mid         = input.bool(false, "Mid",                                                group="Candle Zones", inline="fcz_lines")
+fcz_show_fill        = input.bool(true,  "Fill Zone",                                          group="Candle Zones", inline="fcz_fill")
+fcz_show_lbl         = input.bool(true,  "Label",                                              group="Candle Zones", inline="fcz_fill")
+fcz_max_zones        = input.int(20,  "Max Zones", minval=1, maxval=100, tooltip="Maximum historical zones to keep on chart", group="Candle Zones")
+
+
+fcz_ref_tf_norm    = normalize_timeframe(fcz_ref_timeframe)
+fcz_candle_tf_norm = normalize_timeframe(fcz_candle_timeframe)
+
+fcz_is_chart_candle_tf = fcz_candle_timeframe == "" or fcz_candle_tf_norm == timeframe.period
+
+[fcz_c_htf_open, fcz_c_htf_high, fcz_c_htf_low, fcz_c_htf_close] = request.security(
+     syminfo.tickerid, fcz_candle_tf_norm != "" ? fcz_candle_tf_norm : timeframe.period,
+     [open, high, low, close], barmerge.gaps_off, barmerge.lookahead_on)
+
+// Detect the start of a new Reference HTF bar
+fcz_new_htf_bar = ta.change(time(fcz_ref_tf_norm != "" ? fcz_ref_tf_norm : timeframe.period)) != 0
+
+// State vars
+var line  _fcz_o_line            = na
+var line  _fcz_h_line            = na
+var line  _fcz_l_line            = na
+var line  _fcz_c_line            = na
+var line  _fcz_mid_line          = na
+var box   _fcz_box               = na
+var label _fcz_lbl_o             = na
+var label _fcz_lbl_h             = na
+var label _fcz_lbl_l             = na
+var label _fcz_lbl_c             = na
+var int   _fcz_first_candle_time = na    // time of the first candle
+var float _fcz_curr_o            = na
+var float _fcz_curr_h            = na
+var float _fcz_curr_l            = na
+var float _fcz_curr_c            = na
+
+var line[]  _fcz_o_lines   = array.new_line()
+var line[]  _fcz_h_lines   = array.new_line()
+var line[]  _fcz_l_lines   = array.new_line()
+var line[]  _fcz_c_lines   = array.new_line()
+var line[]  _fcz_mid_lines = array.new_line()
+var box[]   _fcz_boxes     = array.new_box()
+var label[] _fcz_labels    = array.new_label()
+
+if cz_enabled and fcz_show and fcz_new_htf_bar
+    _fcz_ref_tf_active = fcz_ref_tf_norm != "" ? fcz_ref_tf_norm : timeframe.period
+    _fcz_t1 = time(_fcz_ref_tf_active)
+    _fcz_sec = timeframe.in_seconds(_fcz_ref_tf_active)
+    _fcz_t2 = nz(time_close(_fcz_ref_tf_active), _fcz_t1 + _fcz_sec * 1000)
+    _fcz_mid_t = math.round(math.avg(_fcz_t1, _fcz_t2))
+
+    _fcz_first_candle_time := fcz_is_chart_candle_tf ? time : time(fcz_candle_tf_norm)
+
+    _fcz_curr_o := fcz_is_chart_candle_tf ? open  : fcz_c_htf_open
+    _fcz_curr_h := fcz_is_chart_candle_tf ? high  : fcz_c_htf_high
+    _fcz_curr_l := fcz_is_chart_candle_tf ? low   : fcz_c_htf_low
+    _fcz_curr_c := fcz_is_chart_candle_tf ? close : fcz_c_htf_close
+    _fcz_mid_val = math.avg(_fcz_curr_h, _fcz_curr_l)
+
+    // ── Align previous zone lines & box at this bar boundary ──────────────────
+    if not na(_fcz_o_line)
+        line.set_x2(_fcz_o_line, _fcz_t1)
+    if not na(_fcz_h_line)
+        line.set_x2(_fcz_h_line, _fcz_t1)
+    if not na(_fcz_l_line)
+        line.set_x2(_fcz_l_line, _fcz_t1)
+    if not na(_fcz_c_line)
+        line.set_x2(_fcz_c_line, _fcz_t1)
+    if not na(_fcz_mid_line)
+        line.set_x2(_fcz_mid_line, _fcz_t1)
+    if not na(_fcz_box)
+        box.set_right(_fcz_box, _fcz_t1)
+
+    // ── Draw new zone spanning across the entire upcoming Reference period ───
+    line _new_fcz_o = na
+    if fcz_show_open
+        _new_fcz_o := line.new(_fcz_t1, _fcz_curr_o, _fcz_t2, _fcz_curr_o,
+             xloc=xloc.bar_time, extend=extend.none,
+             color=cz_open_col, width=cz_line_width, style=_cz_ls)
+        array.push(_fcz_o_lines, _new_fcz_o)
+
+    line _new_fcz_h = na
+    if fcz_show_high
+        _new_fcz_h := line.new(_fcz_t1, _fcz_curr_h, _fcz_t2, _fcz_curr_h,
+             xloc=xloc.bar_time, extend=extend.none,
+             color=cz_high_col, width=cz_line_width, style=_cz_ls)
+        array.push(_fcz_h_lines, _new_fcz_h)
+
+    line _new_fcz_l = na
+    if fcz_show_low
+        _new_fcz_l := line.new(_fcz_t1, _fcz_curr_l, _fcz_t2, _fcz_curr_l,
+             xloc=xloc.bar_time, extend=extend.none,
+             color=cz_low_col, width=cz_line_width, style=_cz_ls)
+        array.push(_fcz_l_lines, _new_fcz_l)
+
+    line _new_fcz_c = na
+    if fcz_show_close
+        _new_fcz_c := line.new(_fcz_t1, _fcz_curr_c, _fcz_t2, _fcz_curr_c,
+             xloc=xloc.bar_time, extend=extend.none,
+             color=cz_close_col, width=cz_line_width, style=_cz_ls)
+        array.push(_fcz_c_lines, _new_fcz_c)
+
+    line _new_fcz_mid = na
+    if fcz_show_mid
+        _new_fcz_mid := line.new(_fcz_t1, _fcz_mid_val, _fcz_t2, _fcz_mid_val,
+             xloc=xloc.bar_time, extend=extend.none,
+             color=cz_mid_col, width=cz_line_width, style=_cz_mid_ls)
+        array.push(_fcz_mid_lines, _new_fcz_mid)
+
+    box _new_fcz_box = na
+    if fcz_show_fill
+        _new_fcz_box := box.new(_fcz_t1, _fcz_curr_h, _fcz_t2, _fcz_curr_l,
+             xloc=xloc.bar_time, border_color=na,
+             bgcolor=color.new(cz_fill_col, cz_fill_trans))
+        array.push(_fcz_boxes, _new_fcz_box)
+
+    label _new_fcz_lbl_o = na
+    label _new_fcz_lbl_h = na
+    label _new_fcz_lbl_l = na
+    label _new_fcz_lbl_c = na
+    if fcz_show_lbl
+        _fcz_lbl_x = cz_lbl_pos == "Right" ? _fcz_t2 : cz_lbl_pos == "Center" ? _fcz_mid_t : _fcz_t1
+        if fcz_show_open
+            _new_fcz_lbl_o := label.new(_fcz_lbl_x, _fcz_curr_o,
+                 "FO " + str.tostring(_fcz_curr_o, format.mintick),
+                 xloc=xloc.bar_time,
+                 color=color.new(color.black, 100), textcolor=cz_open_col,
+                 style=label.style_label_down, size=_cz_lbl_sz)
+            array.push(_fcz_labels, _new_fcz_lbl_o)
+        if fcz_show_high
+            _new_fcz_lbl_h := label.new(_fcz_lbl_x, _fcz_curr_h + labelOffset,
+                 "FH " + str.tostring(_fcz_curr_h, format.mintick),
+                 xloc=xloc.bar_time,
+                 color=color.new(color.black, 100), textcolor=cz_high_col,
+                 style=label.style_label_down, size=_cz_lbl_sz)
+            array.push(_fcz_labels, _new_fcz_lbl_h)
+        if fcz_show_low
+            _new_fcz_lbl_l := label.new(_fcz_lbl_x, _fcz_curr_l - labelOffset,
+                 "FL " + str.tostring(_fcz_curr_l, format.mintick),
+                 xloc=xloc.bar_time,
+                 color=color.new(color.black, 100), textcolor=cz_low_col,
+                 style=label.style_label_up, size=_cz_lbl_sz)
+            array.push(_fcz_labels, _new_fcz_lbl_l)
+        if fcz_show_close
+            _new_fcz_lbl_c := label.new(_fcz_lbl_x, _fcz_curr_c,
+                 "FC " + str.tostring(_fcz_curr_c, format.mintick),
+                 xloc=xloc.bar_time,
+                 color=color.new(color.black, 100), textcolor=cz_close_col,
+                 style=label.style_label_down, size=_cz_lbl_sz)
+            array.push(_fcz_labels, _new_fcz_lbl_c)
+
+    _fcz_o_line   := _new_fcz_o
+    _fcz_h_line   := _new_fcz_h
+    _fcz_l_line   := _new_fcz_l
+    _fcz_c_line   := _new_fcz_c
+    _fcz_mid_line := _new_fcz_mid
+    _fcz_box      := _new_fcz_box
+    _fcz_lbl_o    := _new_fcz_lbl_o
+    _fcz_lbl_h    := _new_fcz_lbl_h
+    _fcz_lbl_l    := _new_fcz_lbl_l
+    _fcz_lbl_c    := _new_fcz_lbl_c
+
+    // Trim old objects
+    while array.size(_fcz_o_lines)   > fcz_max_zones
+        line.delete(array.shift(_fcz_o_lines))
+    while array.size(_fcz_h_lines)   > fcz_max_zones
+        line.delete(array.shift(_fcz_h_lines))
+    while array.size(_fcz_l_lines)   > fcz_max_zones
+        line.delete(array.shift(_fcz_l_lines))
+    while array.size(_fcz_c_lines)   > fcz_max_zones
+        line.delete(array.shift(_fcz_c_lines))
+    while array.size(_fcz_mid_lines) > fcz_max_zones
+        line.delete(array.shift(_fcz_mid_lines))
+    while array.size(_fcz_boxes)     > fcz_max_zones
+        box.delete(array.shift(_fcz_boxes))
+    while array.size(_fcz_labels)    > fcz_max_zones * 4
+        label.delete(array.shift(_fcz_labels))
+
+// Update first candle values while the first candle is active
+if cz_enabled and fcz_show and not na(_fcz_first_candle_time)
+    _is_in_first_candle = fcz_is_chart_candle_tf ? (time == _fcz_first_candle_time) : ((fcz_candle_tf_norm != "" ? time(fcz_candle_tf_norm) : time) == _fcz_first_candle_time)
+    
+    if _is_in_first_candle
+        _fcz_curr_o := fcz_is_chart_candle_tf ? open  : fcz_c_htf_open
+        _fcz_curr_h := fcz_is_chart_candle_tf ? high  : fcz_c_htf_high
+        _fcz_curr_l := fcz_is_chart_candle_tf ? low   : fcz_c_htf_low
+        _fcz_curr_c := fcz_is_chart_candle_tf ? close : fcz_c_htf_close
+        _fcz_curr_mid = math.avg(_fcz_curr_h, _fcz_curr_l)
+
+        if not na(_fcz_o_line)
+            line.set_y1(_fcz_o_line, _fcz_curr_o)
+            line.set_y2(_fcz_o_line, _fcz_curr_o)
+        if not na(_fcz_h_line)
+            line.set_y1(_fcz_h_line, _fcz_curr_h)
+            line.set_y2(_fcz_h_line, _fcz_curr_h)
+        if not na(_fcz_l_line)
+            line.set_y1(_fcz_l_line, _fcz_curr_l)
+            line.set_y2(_fcz_l_line, _fcz_curr_l)
+        if not na(_fcz_c_line)
+            line.set_y1(_fcz_c_line, _fcz_curr_c)
+            line.set_y2(_fcz_c_line, _fcz_curr_c)
+        if not na(_fcz_mid_line)
+            line.set_y1(_fcz_mid_line, _fcz_curr_mid)
+            line.set_y2(_fcz_mid_line, _fcz_curr_mid)
+        if not na(_fcz_box)
+            box.set_top(_fcz_box, _fcz_curr_h)
+            box.set_bottom(_fcz_box, _fcz_curr_l)
+
+        if fcz_show_lbl
+            if not na(_fcz_lbl_o)
+                label.set_y(_fcz_lbl_o, _fcz_curr_o)
+                label.set_text(_fcz_lbl_o, "FO " + str.tostring(_fcz_curr_o, format.mintick))
+            if not na(_fcz_lbl_h)
+                label.set_y(_fcz_lbl_h, _fcz_curr_h + labelOffset)
+                label.set_text(_fcz_lbl_h, "FH " + str.tostring(_fcz_curr_h, format.mintick))
+            if not na(_fcz_lbl_l)
+                label.set_y(_fcz_lbl_l, _fcz_curr_l - labelOffset)
+                label.set_text(_fcz_lbl_l, "FL " + str.tostring(_fcz_curr_l, format.mintick))
+            if not na(_fcz_lbl_c)
+                label.set_y(_fcz_lbl_c, _fcz_curr_c)
+                label.set_text(_fcz_lbl_c, "FC " + str.tostring(_fcz_curr_c, format.mintick))
 
 // ─────────────────────────────────────────────────────────────────────────────
 // First Candle
@@ -133,1452 +1262,554 @@ fc_close_col  = input.color(color.red,   "",        group="First Candle", inline
 fc_linewidth  = input.int(2, "Width", minval=1, maxval=5,                group="First Candle", inline="fc_style")
 fc_show_label = input.bool(true, "Labels",                               group="First Candle", inline="fc_style")
 fc_label_size = input.string("Small", "Size", options=["Tiny","Small","Normal","Large"], group="First Candle", inline="fc_style")
+fc_show_price = input.bool(true, "Show Price",                           group="First Candle", inline="fc_lbl_opts")
+fc_label_pos  = input.string("Top", "Pos", options=["Top", "Top Middle", "Top Right", "Right"], group="First Candle", inline="fc_lbl_opts")
+
+// ── Extended Lines ─────────────────────────────────────────────────────────
+// Projects first-candle range above High and below Low.
+// Ext Top = High + (High-Low)  |  Ext Bottom = Low - (High-Low)
+// Ext Mid = midpoint of Ext Top & Ext Bottom  (= same as FC Mid)
+fc_ext_enabled   = input.bool(false, "Extended Lines",                    group="First Candle", tooltip="Projects the first-candle range above High and below Low. E.g. High=100, Low=50 → Ext Top=150, Ext Bottom=0")
+fc_ext_show_mid  = input.bool(true,  "Mid",                               group="First Candle", inline="fc_ext_opts")
+fc_ext_show_fill = input.bool(true,  "Fill",                              group="First Candle", inline="fc_ext_opts")
+fc_ext_top_col   = input.color(color.rgb(255, 80,  80),  "Ext Top",       group="First Candle", inline="fc_ext_cols")
+fc_ext_bot_col   = input.color(color.rgb(80,  200, 80),  "Ext Bottom",    group="First Candle", inline="fc_ext_cols")
+fc_ext_mid_col   = input.color(color.rgb(200, 200, 80),  "Ext Mid",       group="First Candle", inline="fc_ext_cols")
+fc_ext_fill_col  = input.color(color.rgb(128, 128, 128), "Fill",          group="First Candle", inline="fc_ext_fill")
+fc_ext_fill_trans= input.int(85, "Transparency", minval=0, maxval=100,    group="First Candle", inline="fc_ext_fill")
+fc_ext_width     = input.int(1, "Width", minval=1, maxval=5,              group="First Candle", inline="fc_ext_style")
+fc_ext_style_s   = input.string("Dashed", "Style", options=["Solid","Dashed","Dotted"],        group="First Candle", inline="fc_ext_style")
+
+_fc_ext_ls = to_line_style(fc_ext_style_s)
 
 fc_high_range  = ta.valuewhen(is_newbar('D'), high,  0)
 fc_low_range   = ta.valuewhen(is_newbar('D'), low,   0)
 fc_open_range  = ta.valuewhen(is_newbar('D'), open,  0)
 fc_close_range = ta.valuewhen(is_newbar('D'), close, 0)
 
-FH   = adopt(str.tostring(fc_timeframe), fc_high_range)
-FL   = adopt(str.tostring(fc_timeframe), fc_low_range)
-OP   = adopt(str.tostring(fc_timeframe), fc_open_range)
-CL   = adopt(str.tostring(fc_timeframe), fc_close_range)
+FH   = adopt(fc_timeframe, fc_high_range)
+FL   = adopt(fc_timeframe, fc_low_range)
+OP   = adopt(fc_timeframe, fc_open_range)
+CL   = adopt(fc_timeframe, fc_close_range)
 HLML = (FH + FL) / 2
 
-// Break colors (na hides the step-line break between periods)
 is_fc_change = is_newbar("D")
-FHCol  = is_fc_change ? na : fc_high_col
-FLCol  = is_fc_change ? na : fc_low_col
-MIDCol = is_fc_change ? na : fc_mid_col
-OPCol  = is_fc_change ? na : fc_open_col
-CLCol  = is_fc_change ? na : fc_close_col
 
-_fc_label_sz = switch fc_label_size
-    "Tiny"   => size.tiny
-    "Small"  => size.small
-    "Normal" => size.normal
-    "Large"  => size.large
-    =>          size.small
+_fc_label_sz = to_label_size(fc_label_size)
 
-plot(fc_enabled and fc_show_high  ? FH   : na, color=FHCol,  style=plot.style_steplinebr, title="FC High",  linewidth=fc_linewidth)
-plot(fc_enabled and fc_show_mid   ? HLML : na, color=MIDCol, style=plot.style_steplinebr, title="FC Mid",   linewidth=fc_linewidth)
-plot(fc_enabled and fc_show_low   ? FL   : na, color=FLCol,  style=plot.style_steplinebr, title="FC Low",   linewidth=fc_linewidth)
-plot(fc_enabled and fc_show_open  ? OP   : na, color=OPCol,  style=plot.style_steplinebr, title="FC Open",  linewidth=fc_linewidth)
-plot(fc_enabled and fc_show_close ? CL   : na, color=CLCol,  style=plot.style_steplinebr, title="FC Close", linewidth=fc_linewidth)
+var int fc_day_start_bar = na
+if is_fc_change or na(fc_day_start_bar)
+    fc_day_start_bar := bar_index
 
-if barstate.islast and fc_enabled and fc_show_label
+// ── Main FC lines as session-spanning line objects ────────────────────────────
+// Lines span from day open time to day close time (xloc.bar_time).
+// They are drawn on the first candle of each session and kept through the day.
+var line  _fc_h_ln   = na
+var line  _fc_l_ln   = na
+var line  _fc_mid_ln = na
+var line  _fc_o_ln   = na
+var line  _fc_c_ln   = na
+var line  _fc_et_ln  = na   // extended top        = High + (High - Low)
+var line  _fc_eb_ln  = na   // extended bottom     = Low  - (High - Low)
+var line  _fc_eum_ln = na   // upper ext mid       = High + (High-Low)/2  (between High and ExtTop)
+var line  _fc_elm_ln = na   // lower ext mid       = Low  - (High-Low)/2  (between Low and ExtBottom)
+var box   _fc_ex_bx  = na   // fill box between ExtTop and ExtBottom
+
+var line[] _fc_h_lns   = array.new_line()
+var line[] _fc_l_lns   = array.new_line()
+var line[] _fc_mid_lns = array.new_line()
+var line[] _fc_o_lns   = array.new_line()
+var line[] _fc_c_lns   = array.new_line()
+var line[] _fc_et_lns  = array.new_line()
+var line[] _fc_eb_lns  = array.new_line()
+var line[] _fc_eum_lns = array.new_line()
+var line[] _fc_elm_lns = array.new_line()
+var box[]  _fc_ex_bxs  = array.new_box()
+
+fc_max_sess = 20
+
+if fc_enabled and is_fc_change
+    _fc_day_t1  = time('D')
+    _fc_day_t2  = nz(time_close('D'), _fc_day_t1 + timeframe.in_seconds('D') * 1000)
+
+    // Terminate previous session lines at the new day boundary
+    if not na(_fc_h_ln)
+        line.set_x2(_fc_h_ln,   _fc_day_t1)
+    if not na(_fc_l_ln)
+        line.set_x2(_fc_l_ln,   _fc_day_t1)
+    if not na(_fc_mid_ln)
+        line.set_x2(_fc_mid_ln, _fc_day_t1)
+    if not na(_fc_o_ln)
+        line.set_x2(_fc_o_ln,   _fc_day_t1)
+    if not na(_fc_c_ln)
+        line.set_x2(_fc_c_ln,   _fc_day_t1)
+    if not na(_fc_et_ln)
+        line.set_x2(_fc_et_ln,   _fc_day_t1)
+    if not na(_fc_eb_ln)
+        line.set_x2(_fc_eb_ln,   _fc_day_t1)
+    if not na(_fc_eum_ln)
+        line.set_x2(_fc_eum_ln,  _fc_day_t1)
+    if not na(_fc_elm_ln)
+        line.set_x2(_fc_elm_ln,  _fc_day_t1)
+    if not na(_fc_ex_bx)
+        box.set_right(_fc_ex_bx, _fc_day_t1)
+
+    // First candle OHLC — use FH/FL/OP/CL/HLML which are already resolved
+    // at the user-selected fc_timeframe via adopt() / request.security
+    _fc_H   = FH
+    _fc_L   = FL
+    _fc_mid = HLML
+    _fc_O   = OP
+    _fc_C   = CL
+    _fc_rng  = _fc_H - _fc_L               // first-candle range
+    _fc_extT = _fc_H + _fc_rng             // projected top    = High + range
+    _fc_extB = _fc_L - _fc_rng             // projected bottom = Low  - range
+    _fc_eumV = _fc_H + _fc_rng / 2         // upper ext mid    = High + range/2  (between High and ExtTop)
+    _fc_elmV = _fc_L - _fc_rng / 2         // lower ext mid    = Low  - range/2  (between Low  and ExtBottom)
+
+    line _n_h   = na
+    line _n_l   = na
+    line _n_m   = na
+    line _n_o   = na
+    line _n_c   = na
+    line _n_et  = na
+    line _n_eb  = na
+    line _n_eum = na
+    line _n_elm = na
+    box  _n_bx  = na
+
     if fc_show_high
-        label.new(bar_index, FH + labelOffset,  "FC H", color=color.new(color.black,100), textcolor=fc_high_col,  style=label.style_label_left, size=_fc_label_sz)
+        _n_h := line.new(_fc_day_t1, _fc_H, _fc_day_t2, _fc_H, xloc=xloc.bar_time,
+             extend=extend.none, color=fc_high_col, width=fc_linewidth, style=line.style_solid)
+        array.push(_fc_h_lns, _n_h)
     if fc_show_low
-        label.new(bar_index, FL - labelOffset,  "FC L", color=color.new(color.black,100), textcolor=fc_low_col,   style=label.style_label_left, size=_fc_label_sz)
+        _n_l := line.new(_fc_day_t1, _fc_L, _fc_day_t2, _fc_L, xloc=xloc.bar_time,
+             extend=extend.none, color=fc_low_col, width=fc_linewidth, style=line.style_solid)
+        array.push(_fc_l_lns, _n_l)
     if fc_show_mid
-        label.new(bar_index, HLML,              "FC M", color=color.new(color.black,100), textcolor=fc_mid_col,   style=label.style_label_left, size=_fc_label_sz)
+        _n_m := line.new(_fc_day_t1, _fc_mid, _fc_day_t2, _fc_mid, xloc=xloc.bar_time,
+             extend=extend.none, color=fc_mid_col, width=fc_linewidth, style=line.style_solid)
+        array.push(_fc_mid_lns, _n_m)
     if fc_show_open
-        label.new(bar_index, OP + labelOffset,  "FC O", color=color.new(color.black,100), textcolor=fc_open_col,  style=label.style_label_left, size=_fc_label_sz)
+        _n_o := line.new(_fc_day_t1, _fc_O, _fc_day_t2, _fc_O, xloc=xloc.bar_time,
+             extend=extend.none, color=fc_open_col, width=fc_linewidth, style=line.style_solid)
+        array.push(_fc_o_lns, _n_o)
     if fc_show_close
-        label.new(bar_index, CL + labelOffset,  "FC C", color=color.new(color.black,100), textcolor=fc_close_col, style=label.style_label_left, size=_fc_label_sz)
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Previous Day High / Low  (PDH / PDL)
-// ─────────────────────────────────────────────────────────────────────────────
-
-pdhl_timeframe  = input.timeframe("D", title="Timeframe", options=["D","W","M"],      group="Prev Day H/L")
-
-pdhl_high_col   = input.color(color.blue, "High",                                     group="Prev Day H/L", inline="pdhl_colors")
-pdhl_low_col    = input.color(color.blue, "Low",                                      group="Prev Day H/L", inline="pdhl_colors")
-pdhl_linewidth  = input.int(2, "Width", minval=1, maxval=5,                           group="Prev Day H/L", inline="pdhl_style")
-pdhl_show_label = input.bool(true, "Labels",                                          group="Prev Day H/L", inline="pdhl_style")
-
-DayHigh1 = request.security(syminfo.tickerid, pdhl_timeframe, high[1], barmerge.gaps_off, barmerge.lookahead_on)
-DayLow1  = request.security(syminfo.tickerid, pdhl_timeframe, low[1],  barmerge.gaps_off, barmerge.lookahead_on)
-
-is_pdhl_change = is_newbar(pdhl_timeframe)
-PDHCol = is_pdhl_change ? na : pdhl_high_col
-PDLCol = is_pdhl_change ? na : pdhl_low_col
-
-plot(pdhl_enabled ? DayHigh1 : na, title="PDH", color=PDHCol, style=plot.style_linebr, linewidth=pdhl_linewidth)
-plot(pdhl_enabled ? DayLow1  : na, title="PDL", color=PDLCol, style=plot.style_linebr, linewidth=pdhl_linewidth)
-
-if barstate.islast and pdhl_enabled and pdhl_show_label
-    _pdhl_prefix = pdhl_timeframe == "D" ? "PD" : pdhl_timeframe == "W" ? "PW" : "PM"
-    label.new(bar_index, DayHigh1 + labelOffset, _pdhl_prefix + " H", color=color.new(color.black,100), textcolor=pdhl_high_col, style=label.style_label_left, size=size.small)
-    label.new(bar_index, DayLow1  - labelOffset, _pdhl_prefix + " L", color=color.new(color.black,100), textcolor=pdhl_low_col,  style=label.style_label_left, size=size.small)
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Previous Day Last Candle  (PDLC)
-// ─────────────────────────────────────────────────────────────────────────────
-
-pdlc_timeframe  = normalize_timeframe(str.tostring(input.timeframe('5', title='Timeframe', group="Prev Day Last Candle")))
-
-pdlc_high_col   = input.color(color.black,                "High",                    group="Prev Day Last Candle", inline="pdlc_colors")
-pdlc_low_col    = input.color(color.black,                "Low",                     group="Prev Day Last Candle", inline="pdlc_colors")
-pdlc_fill_col   = input.color(color.new(color.gray, 80),  "Fill",                    group="Prev Day Last Candle", inline="pdlc_colors")
-pdlc_linewidth  = input.int(1, "Width", minval=1, maxval=5,                           group="Prev Day Last Candle", inline="pdlc_style")
-pdlc_show_label = input.bool(true, "Labels",                                          group="Prev Day Last Candle", inline="pdlc_style")
-pdlc_show_fill  = input.bool(true, "Fill",                                            group="Prev Day Last Candle", inline="pdlc_style")
-
-[tf_prev_high, tf_prev_low, tf_dayofweek] = request.security(syminfo.tickerid, pdlc_timeframe, [high[1], low[1], dayofweek], barmerge.gaps_off, barmerge.lookahead_on)
-new_tf_day     = ta.change(tf_dayofweek) != 0
-pdlc_last_high = ta.valuewhen(new_tf_day, tf_prev_high, 0)
-pdlc_last_low  = ta.valuewhen(new_tf_day, tf_prev_low,  0)
-is_pdlc_change = is_newbar("D") and timeframe.isintraday
-pdlc_h_col    = is_pdlc_change ? na : pdlc_high_col
-pdlc_l_col    = is_pdlc_change ? na : pdlc_low_col
-pdlc_f_col    = is_pdlc_change ? na : (pdlc_show_fill ? pdlc_fill_col : na)
-
-pdlc_h_plot = plot(pdlc_enabled ? pdlc_last_high : na, title="PDLC High", color=pdlc_h_col, style=plot.style_linebr, linewidth=pdlc_linewidth)
-pdlc_l_plot = plot(pdlc_enabled ? pdlc_last_low  : na, title="PDLC Low",  color=pdlc_l_col, style=plot.style_linebr, linewidth=pdlc_linewidth)
-fill(pdlc_h_plot, pdlc_l_plot, color=pdlc_f_col)
-
-if barstate.islast and pdlc_enabled and pdlc_show_label
-    label.new(bar_index, pdlc_last_high + labelOffset, "PDLC H", color=color.new(color.black,100), textcolor=pdlc_high_col, style=label.style_label_left, size=size.small)
-    label.new(bar_index, pdlc_last_low  - labelOffset, "PDLC L", color=color.new(color.black,100), textcolor=pdlc_low_col,  style=label.style_label_left, size=size.small)
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Support & Resistance
-// ─────────────────────────────────────────────────────────────────────────────
-
-sr_timeframe  = normalize_timeframe(str.tostring(input.timeframe('5', title='Timeframe', group="Support & Resistance")))
-
-sr_high_col   = input.color(color.red,                  "Resistance",                 group="Support & Resistance", inline="sr_colors")
-sr_low_col    = input.color(color.green,                "Support",                    group="Support & Resistance", inline="sr_colors")
-
-sr_show_mid   = input.bool(true,  "Mid Level",                                         group="Support & Resistance", inline="sr_mid")
-sr_mid_col    = input.color(color.white,                "",                           group="Support & Resistance", inline="sr_mid")
-
-sr_show_fill  = input.bool(true,  "Fill Zone",                                         group="Support & Resistance", inline="sr_fill")
-sr_fill_col   = input.color(color.new(color.gray, 80),  "",                           group="Support & Resistance", inline="sr_fill")
-
-sr_linewidth  = input.int(2, "Width", minval=1, maxval=5,                              group="Support & Resistance", inline="sr_style")
-sr_ext_levels = input.int(1, "Extra Levels", minval=0, maxval=1, tooltip="Additional S/R bands above and below the base level (0-1)", group="Support & Resistance", inline="sr_style")
-
-sr_high_val = ta.valuewhen(is_newbar('D'), high, 0)
-sr_low_val  = ta.valuewhen(is_newbar('D'), low,  0)
-sr_diff_val = sr_high_val - sr_low_val
-sr_mid_val  = (sr_high_val + sr_low_val) / 2
-
-sr_h1 = adopt(sr_timeframe, sr_high_val)
-sr_h2 = adopt(sr_timeframe, sr_high_val + sr_diff_val)
-
-sr_m1 = adopt(sr_timeframe, sr_mid_val)
-
-sr_l1 = adopt(sr_timeframe, sr_low_val)
-sr_l2 = adopt(sr_timeframe, sr_low_val - sr_diff_val)
-
-is_sr_change = is_newbar("D")
-sr_hCol = is_sr_change ? na : sr_high_col
-sr_lCol = is_sr_change ? na : sr_low_col
-sr_mCol = is_sr_change ? na : sr_mid_col
-sr_fCol = is_sr_change ? na : (sr_show_fill ? sr_fill_col : na)
-
-h1_plot = plot(sr_enabled                        ? sr_h1 : na, color=sr_hCol, style=plot.style_steplinebr, title="SR High1", linewidth=sr_linewidth)
-h2_plot = plot(sr_enabled and sr_ext_levels >= 1 ? sr_h2 : na, color=sr_hCol, style=plot.style_steplinebr, title="SR High2", linewidth=sr_linewidth)
-
-l1_plot = plot(sr_enabled                        ? sr_l1 : na, color=sr_lCol, style=plot.style_steplinebr, title="SR Low1",  linewidth=sr_linewidth)
-l2_plot = plot(sr_enabled and sr_ext_levels >= 1 ? sr_l2 : na, color=sr_lCol, style=plot.style_steplinebr, title="SR Low2",  linewidth=sr_linewidth)
-
-m1_plot = plot(sr_enabled and sr_show_mid ? sr_m1 : na, color=sr_mCol, style=plot.style_steplinebr, title="SR Mid", linewidth=sr_linewidth)
-
-fill(h1_plot, l1_plot, color=sr_fCol)
-
-// -----------------------------------------------------------------------------
-// Jurik Moving Average
-// -----------------------------------------------------------------------------
-
-jma_src_type     = input.string("Close", "Source Type", options=["Close", "Open", "High", "Low", "HL2", "HLC3", "OHLC4", "MA", "EMA", "SMA", "WMA", "HMA", "RMA", "VWMA"], group="Jurik MA")
-
-jma_length1      = input.int(21, "Length 1", minval=0,                                  group="Jurik MA", inline="jma_len")
-jma_length2      = input.int(0,  "Length 2", minval=0,                                  group="Jurik MA", inline="jma_len")
-jma_length3      = input.int(0,  "Length 3", minval=0,                                  group="Jurik MA", inline="jma_len")
-jma_phase        = input.int(50, "Phase",  minval=-100, maxval=100,                     group="Jurik MA", inline="jma_params")
-jma_power        = input.int(2,  "Power",  minval=1,    maxval=10,                      group="Jurik MA", inline="jma_params")
-
-jma_base_price = switch jma_src_type
-    "Open"  => open
-    "High"  => high
-    "Low"   => low
-    "HL2"   => hl2
-    "HLC3"  => hlc3
-    "OHLC4" => ohlc4
-    =>         close
-
-// JMA 1 Source MA Calculations
-ma_len1 = jma_length1 > 0 ? jma_length1 : 21
-ma_val1   = ta.sma(close, ma_len1)
-sma_val1  = ta.sma(close, ma_len1)
-ema_val1  = ta.ema(close, ma_len1)
-wma_val1  = ta.wma(close, ma_len1)
-hma_val1  = ta.hma(close, ma_len1)
-rma_val1  = ta.rma(close, ma_len1)
-vwma_val1 = ta.vwma(close, ma_len1)
-
-jma_src1 = switch jma_src_type
-    "MA"    => ma_val1
-    "SMA"   => sma_val1
-    "EMA"   => ema_val1
-    "WMA"   => wma_val1
-    "HMA"   => hma_val1
-    "RMA"   => rma_val1
-    "VWMA"  => vwma_val1
-    =>         jma_base_price
-
-// JMA 2 Source MA Calculations
-ma_len2 = jma_length2 > 0 ? jma_length2 : 21
-ma_val2   = ta.sma(close, ma_len2)
-sma_val2  = ta.sma(close, ma_len2)
-ema_val2  = ta.ema(close, ma_len2)
-wma_val2  = ta.wma(close, ma_len2)
-hma_val2  = ta.hma(close, ma_len2)
-rma_val2  = ta.rma(close, ma_len2)
-vwma_val2 = ta.vwma(close, ma_len2)
-
-jma_src2 = switch jma_src_type
-    "MA"    => ma_val2
-    "SMA"   => sma_val2
-    "EMA"   => ema_val2
-    "WMA"   => wma_val2
-    "HMA"   => hma_val2
-    "RMA"   => rma_val2
-    "VWMA"  => vwma_val2
-    =>         jma_base_price
-
-// JMA 3 Source MA Calculations
-ma_len3 = jma_length3 > 0 ? jma_length3 : 21
-ma_val3   = ta.sma(close, ma_len3)
-sma_val3  = ta.sma(close, ma_len3)
-ema_val3  = ta.ema(close, ma_len3)
-wma_val3  = ta.wma(close, ma_len3)
-hma_val3  = ta.hma(close, ma_len3)
-rma_val3  = ta.rma(close, ma_len3)
-vwma_val3 = ta.vwma(close, ma_len3)
-
-jma_src3 = switch jma_src_type
-    "MA"    => ma_val3
-    "SMA"   => sma_val3
-    "EMA"   => ema_val3
-    "WMA"   => wma_val3
-    "HMA"   => hma_val3
-    "RMA"   => rma_val3
-    "VWMA"  => vwma_val3
-    =>         jma_base_price
-
-jma1_up_col      = input.color(color.rgb(0, 255, 8), "JMA 1 Up",                        group="Jurik MA", inline="jma1_colors")
-jma1_dn_col      = input.color(color.rgb(255, 0, 0), "Down",                            group="Jurik MA", inline="jma1_colors")
-jma2_up_col      = input.color(color.rgb(0, 255, 8), "JMA 2 Up",                        group="Jurik MA", inline="jma2_colors")
-jma2_dn_col      = input.color(color.rgb(255, 0, 0), "Down",                            group="Jurik MA", inline="jma2_colors")
-jma3_up_col      = input.color(color.rgb(0, 255, 8), "JMA 3 Up",                        group="Jurik MA", inline="jma3_colors")
-jma3_dn_col      = input.color(color.rgb(255, 0, 0), "Down",                            group="Jurik MA", inline="jma3_colors")
-jma_linewidth    = input.int(2, "Width", minval=1, maxval=5,                            group="Jurik MA")
-
-
-
-// -- JMA Calculation (reusable function) --------------------------------------
-
-jma_calc(src, length, phase, power) =>
-    _pr    = phase < -100 ? 0.5 : phase > 100 ? 2.5 : phase / 100 + 1.5
-    _beta  = 0.45 * (length - 1) / (0.45 * (length - 1) + 2)
-    _alpha = math.pow(_beta, power)
-    _jma   = 0.0
-    _e0    = 0.0
-    _e1    = 0.0
-    _e2    = 0.0
-    _e0   := (1 - _alpha) * src + _alpha * nz(_e0[1])
-    _e1   := (src - _e0) * (1 - _beta) + _beta * nz(_e1[1])
-    _e2   := (_e0 + _pr * _e1 - nz(_jma[1])) * math.pow(1 - _alpha, 2) + math.pow(_alpha, 2) * nz(_e2[1])
-    _jma  := _e2 + nz(_jma[1])
-    _jma
-
-
-
-jma1 = jma_calc(jma_src1, jma_length1 > 0 ? jma_length1 : 21, jma_phase, jma_power)
-jma2 = jma_calc(jma_src2, jma_length2 > 0 ? jma_length2 : 21, jma_phase, jma_power)
-jma3 = jma_calc(jma_src3, jma_length3 > 0 ? jma_length3 : 21, jma_phase, jma_power)
-
-
-// -- Trend direction -----------------------------------------------------------
-
-jma1_is_up   = jma1 > jma1[1]
-jma1_is_down = jma1 < jma1[1]
-jmaColor1    = jma1_is_up ? jma1_up_col : jma1_is_down ? jma1_dn_col : color.gray
-
-jma2_is_up   = jma2 > jma2[1]
-jma2_is_down = jma2 < jma2[1]
-jmaColor2    = jma2_is_up ? jma2_up_col : jma2_is_down ? jma2_dn_col : color.gray
-
-jma3_is_up   = jma3 > jma3[1]
-jma3_is_down = jma3 < jma3[1]
-jmaColor3    = jma3_is_up ? jma3_up_col : jma3_is_down ? jma3_dn_col : color.gray
-
-// -- Plots ---------------------------------------------------------------------
-
-plot(jma_enabled and jma_length1 > 0 ? jma1 : na, title="JMA 1", linewidth=jma_linewidth, color=jmaColor1)
-plot(jma_enabled and jma_length2 > 0 ? jma2 : na, title="JMA 2", linewidth=jma_linewidth, color=jmaColor2)
-plot(jma_enabled and jma_length3 > 0 ? jma3 : na, title="JMA 3", linewidth=jma_linewidth, color=jmaColor3)
-
-// -- Crossover markers / Alerts ---------------------------------------------------------
-
-jma1_cross_up = ta.crossover(jma_src1, jma1)
-jma1_cross_dn = ta.crossunder(jma_src1, jma1)
-
-jma2_cross_up = ta.crossover(jma_src2, jma2)
-jma2_cross_dn = ta.crossunder(jma_src2, jma2)
-
-jma3_cross_up = ta.crossover(jma_src3, jma3)
-jma3_cross_dn = ta.crossunder(jma_src3, jma3)
-
-// -- Alerts --------------------------------------------------------------------
-
-alertcondition(jma_enabled and jma_length1 > 0 and jma1_cross_up, title="Price crosses JMA 1 up",   message="{{ticker}} — Price crossed above JMA 1")
-alertcondition(jma_enabled and jma_length1 > 0 and jma1_cross_dn, title="Price crosses JMA 1 down", message="{{ticker}} — Price crossed below JMA 1")
-
-alertcondition(jma_enabled and jma_length2 > 0 and jma2_cross_up, title="Price crosses JMA 2 up",   message="{{ticker}} — Price crossed above JMA 2")
-alertcondition(jma_enabled and jma_length2 > 0 and jma2_cross_dn, title="Price crosses JMA 2 down", message="{{ticker}} — Price crossed below JMA 2")
-
-alertcondition(jma_enabled and jma_length3 > 0 and jma3_cross_up, title="Price crosses JMA 3 up",   message="{{ticker}} — Price crossed above JMA 3")
-alertcondition(jma_enabled and jma_length3 > 0 and jma3_cross_dn, title="Price crosses JMA 3 down", message="{{ticker}} — Price crossed below JMA 3")
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Extended JMA (HTF Jurik MA)
-// ─────────────────────────────────────────────────────────────────────────────
-
-ejma_src_type     = input.string("Close", "Source Type", options=["Close", "Open", "High", "Low", "HL2", "HLC3", "OHLC4", "MA", "EMA", "SMA", "WMA", "HMA", "RMA", "VWMA"], group="Extended JMA")
-ejma_length       = input.int(21, "Length", minval=1,                                    group="Extended JMA")
-ejma_phase        = input.int(50, "Phase",  minval=-100, maxval=100,                     group="Extended JMA", inline="ejma_params")
-ejma_power        = input.int(2,  "Power",  minval=1,    maxval=10,                      group="Extended JMA", inline="ejma_params")
-ejma_timeframe    = input.timeframe("15", "HTF Timeframe",                              group="Extended JMA")
-ejma_up_col       = input.color(color.rgb(0, 180, 255), "HTF JMA Up Color",              group="Extended JMA", inline="ejma_colors")
-ejma_dn_col       = input.color(color.rgb(255, 0, 255), "Down",                            group="Extended JMA", inline="ejma_colors")
-ejma_linewidth    = input.int(2, "Width", minval=1, maxval=5,                           group="Extended JMA")
-
-ejma_tf_norm = normalize_timeframe(str.tostring(ejma_timeframe))
-
-ejma_val = request.security(
-     syminfo.tickerid, ejma_tf_norm,
-     jma_calc(get_jma_source(ejma_src_type, ejma_length), ejma_length, ejma_phase, ejma_power),
-     barmerge.gaps_off, barmerge.lookahead_on)
-
-var float ejma_curr = na
-var float ejma_prev = na
-var int ejma_bars_since_change = 0
-var float ejma_smooth = na
-
-if ta.change(ejma_val) != 0
-    ejma_prev := na(ejma_smooth[1]) ? ejma_val : ejma_smooth[1]
-    ejma_curr := ejma_val
-    ejma_bars_since_change := 0
-else
-    ejma_bars_since_change += 1
-
-var int ejma_bar_length = 15
-if ta.change(ejma_val) != 0 and not na(ejma_prev)
-    ejma_bar_length := math.max(ejma_bars_since_change[1] + 1, 1)
-
-ejma_smooth := na(ejma_prev) ? ejma_val : (ejma_prev + (ejma_curr - ejma_prev) * math.min(ejma_bars_since_change + 1, ejma_bar_length) / ejma_bar_length)
-
-ejma_is_up = ejma_smooth > ejma_smooth[1]
-ejma_is_dn = ejma_smooth < ejma_smooth[1]
-ejma_color = ejma_is_up ? ejma_up_col : ejma_is_dn ? ejma_dn_col : color.gray
-
-plot(ejma_enabled ? ejma_smooth : na, title="Extended JMA", linewidth=ejma_linewidth, color=ejma_color)
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Swing Lines
-// ─────────────────────────────────────────────────────────────────────────────
-
-sl_timeframe    = input.timeframe('', title='Timeframe',                              group="Swing Lines")
-sl_jma_src_type = input.string("Close", "Source Type", options=["Close", "Open", "High", "Low", "HL2", "HLC3", "OHLC4", "MA", "EMA", "SMA", "WMA", "HMA", "RMA", "VWMA"], group="Swing Lines")
-sl_jma_len      = input.int(21, "Length", minval=1,                                    group="Swing Lines")
-sl_jma_phase    = input.int(50, "Phase",  minval=-100, maxval=100,                     group="Swing Lines", inline="sl_jma_params")
-sl_jma_power    = input.int(2,  "Power",  minval=1,    maxval=10,                      group="Swing Lines", inline="sl_jma_params")
-sl_show_jma     = input.bool(true, "Show JMA",                                         group="Swing Lines")
-sl_jma_up_col   = input.color(color.rgb(0, 255, 8), "JMA Up Color",                    group="Swing Lines", inline="sl_jma_colors")
-sl_jma_dn_col   = input.color(color.rgb(255, 0, 0), "Down",                            group="Swing Lines", inline="sl_jma_colors")
-sl_line_col     = input.color(color.white,               "Color", group="Swing Lines", inline="sl_colors")
-sl_linewidth    = input.int(1, "Width", minval=1, maxval=5,   group="Swing Lines", inline="sl_colors")
-sl_show_labels  = input.bool(true, "Labels",                   group="Swing Lines", inline="sl_style")
-sl_label_size   = input.string("Tiny", "Size", options=["Tiny","Small","Normal","Large"], group="Swing Lines", inline="sl_style")
-sl_max_swings   = input.int(100, "Max Swings", minval=10, maxval=500, tooltip="Maximum number of swing lines/labels to keep on chart", group="Swing Lines")
-
-sl_tf_norm = normalize_timeframe(str.tostring(sl_timeframe))
-
-sl_jma_expr = jma_calc(get_jma_source(sl_jma_src_type, sl_jma_len), sl_jma_len, sl_jma_phase, sl_jma_power)
-
-// Calculate trend and flips (designed to be evaluated on HTF or chart TF)
-sl_diff = sl_jma_expr - nz(sl_jma_expr[1])
-sl_trend = ta.valuewhen(sl_diff != 0, sl_diff, 0) > 0 ? 1 : -1
-sl_flip_up_expr = sl_trend == 1 and nz(sl_trend[1]) == -1
-sl_flip_dn_expr = sl_trend == -1 and nz(sl_trend[1]) == 1
-
-// Compute JMA, prices, and flip signals on the selected timeframe via security
-[sl_htf_jma_raw, sl_htf_high, sl_htf_low, sl_htf_close, sl_htf_flip_up, sl_htf_flip_dn, sl_htf_trend] = request.security(
-     syminfo.tickerid, sl_tf_norm,
-     [sl_jma_expr, high, low, close, sl_flip_up_expr, sl_flip_dn_expr, sl_trend],
-     barmerge.gaps_off, barmerge.lookahead_on)
-
-// Use chart-TF JMA when no timeframe is selected
-sl_is_chart_tf = str.tostring(sl_timeframe) == ""
-
-sl_chart_jma = jma_calc(get_jma_source(sl_jma_src_type, sl_jma_len), sl_jma_len, sl_jma_phase, sl_jma_power)
-
-sl_chart_diff = sl_chart_jma - nz(sl_chart_jma[1])
-sl_chart_trend = ta.valuewhen(sl_chart_diff != 0, sl_chart_diff, 0) > 0 ? 1 : -1
-sl_chart_flip_up = sl_chart_trend == 1 and nz(sl_chart_trend[1]) == -1
-sl_chart_flip_dn = sl_chart_trend == -1 and nz(sl_chart_trend[1]) == 1
-
-sl_track_high  = sl_is_chart_tf ? high  : sl_htf_high
-sl_track_low   = sl_is_chart_tf ? low   : sl_htf_low
-sl_track_close = sl_is_chart_tf ? close : sl_htf_close
-sl_track_trend = sl_is_chart_tf ? sl_chart_trend : sl_htf_trend
-
-// HTF JMA linear interpolation smoothing
-var float sl_jma_curr = na
-var float sl_jma_prev = na
-var int sl_jma_bars_since_change = 0
-var float sl_htf_jma_smooth = na
-
-if ta.change(sl_htf_jma_raw) != 0
-    sl_jma_prev := na(sl_htf_jma_smooth[1]) ? sl_htf_jma_raw : sl_htf_jma_smooth[1]
-    sl_jma_curr := sl_htf_jma_raw
-    sl_jma_bars_since_change := 0
-else
-    sl_jma_bars_since_change += 1
-
-var int sl_jma_bar_length = 15
-if ta.change(sl_htf_jma_raw) != 0 and not na(sl_jma_prev)
-    sl_jma_bar_length := math.max(sl_jma_bars_since_change[1] + 1, 1)
-
-sl_htf_jma_smooth := na(sl_jma_prev) ? sl_htf_jma_raw : (sl_jma_prev + (sl_jma_curr - sl_jma_prev) * math.min(sl_jma_bars_since_change + 1, sl_jma_bar_length) / sl_jma_bar_length)
-
-// Plotted JMA (smoothed when custom timeframe is active)
-sl_track_jma   = sl_is_chart_tf ? sl_chart_jma : sl_htf_jma_smooth
-
-sl_is_newbar = sl_is_chart_tf ? true : (ta.change(time(sl_tf_norm)) != 0)
-
-sl_flip_up = (sl_is_chart_tf ? sl_chart_flip_up : sl_htf_flip_up) and sl_is_newbar
-sl_flip_dn = (sl_is_chart_tf ? sl_chart_flip_dn : sl_htf_flip_dn) and sl_is_newbar
-
-sl_jma_color = sl_track_trend == 1 ? sl_jma_up_col : sl_track_trend == -1 ? sl_jma_dn_col : color.gray
-plot(sl_enabled and sl_show_jma ? sl_track_jma : na, title="Swing Lines JMA", color=sl_jma_color, linewidth=sl_linewidth)
-
-// -- State variables -----------------------------------------------------------
-
-var line[]  sl_lines    = array.new_line()
-var label[] sl_labels   = array.new_label()
-var line    sl_prev_line = na   // track the last active line to stop it at next flip
-
-_sl_label_sz = switch sl_label_size
-    "Small"  => size.small
-    "Normal" => size.normal
-    "Large"  => size.large
-    =>          size.tiny
-
-// -- Draw horizontal swing lines -----------------------------------------------
-
-if sl_enabled and (sl_flip_up or sl_flip_dn)
-    // Line at the close of the candle where JMA changes color
-    _sw_price = sl_track_close
-    _sw_txt   = sl_flip_up ? "L" : "H"
-
-    // Stop the previous line at the current bar (where new color begins)
-    if not na(sl_prev_line)
-        line.set_x2(sl_prev_line, bar_index)
-        line.set_extend(sl_prev_line, extend.none)
-
-    // Draw new horizontal line from the color-change bar extending right
-    _new_line = line.new(bar_index, _sw_price, bar_index + 1, _sw_price,
-         xloc=xloc.bar_index, extend=extend.right,
-         color=sl_line_col, width=sl_linewidth, style=line.style_solid)
-    array.push(sl_lines, _new_line)
-    while array.size(sl_lines) > sl_max_swings
-        line.delete(array.shift(sl_lines))
-
-    sl_prev_line := _new_line
-
-    // Label at the color-change bar
-    if sl_show_labels
-        _lbl_style = sl_flip_up ? label.style_label_up   : label.style_label_down
-        _lbl_y     = sl_flip_up ? _sw_price - labelOffset : _sw_price + labelOffset
-        _new_lbl   = label.new(bar_index, _lbl_y, _sw_txt,
-             color=color.new(sl_line_col, 70), textcolor=color.white,
-             style=_lbl_style, size=_sl_label_sz)
-        array.push(sl_labels, _new_lbl)
-        while array.size(sl_labels) > sl_max_swings
-            label.delete(array.shift(sl_labels))
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Wick Levels
-// ─────────────────────────────────────────────────────────────────────────────
-
-wl_timeframe      = input.timeframe("D", title="Timeframe",                             group="Wick Levels")
-wl_candle_select  = input.string("Previous Candle", "Candle Selection", options=["Current Candle", "Previous Candle"], group="Wick Levels")
-wl_highlight_type = input.string("Close", "Highlight Type", options=["Open", "Close", "Both"], group="Wick Levels")
-
-wl_upper_col  = input.color(color.rgb(0, 200, 100), "Upper Wick",                   group="Wick Levels", inline="wl_colors")
-wl_lower_col  = input.color(color.rgb(255, 80,  80), "Lower Wick",                  group="Wick Levels", inline="wl_colors")
-wl_upper_fill = input.color(color.new(color.rgb(0, 200, 100), 80), "Upper Fill",     group="Wick Levels", inline="wl_fills")
-wl_lower_fill = input.color(color.new(color.rgb(255, 80, 80), 80), "Lower Fill",     group="Wick Levels", inline="wl_fills")
-
-wl_linewidth  = input.int(2,    "Width",  minval=1, maxval=5,                        group="Wick Levels", inline="wl_style")
-wl_show_fill  = input.bool(true, "Fill",                                             group="Wick Levels", inline="wl_style")
-wl_show_label = input.bool(true, "Labels",                                           group="Wick Levels", inline="wl_style")
-wl_label_size = input.string("Small", "Size", options=["Tiny","Small","Normal","Large"], group="Wick Levels", inline="wl_style")
-
-_wl_label_sz = switch wl_label_size
-    "Tiny"   => size.tiny
-    "Small"  => size.small
-    "Normal" => size.normal
-    "Large"  => size.large
-    =>          size.small
-
-// ── Normalised TF string for comparisons ──────────────────────────────────
-_wl_tf_norm = normalize_timeframe(str.tostring(wl_timeframe))
-_wl_is_daily = _wl_tf_norm == "D" or _wl_tf_norm == "W" or _wl_tf_norm == "M"
-
-// ── Request OHLC for the chosen timeframe ─────────────────────────────────
-wl_use_prev  = wl_candle_select == "Previous Candle"
-wl_sec_open  = wl_use_prev ? open[1]  : open
-wl_sec_high  = wl_use_prev ? high[1]  : high
-wl_sec_low   = wl_use_prev ? low[1]   : low
-wl_sec_close = wl_use_prev ? close[1] : close
-
-[wl_tf_open, wl_tf_high, wl_tf_low, wl_tf_close, wl_tf_dow] = request.security(syminfo.tickerid, _wl_tf_norm, [wl_sec_open, wl_sec_high, wl_sec_low, wl_sec_close, dayofweek], barmerge.gaps_off, barmerge.lookahead_on)
-
-// ── For intraday TF: only use candles that belong to *today* ──────────────
-wl_tf_bar_day = request.security(syminfo.tickerid, _wl_tf_norm, dayofmonth, barmerge.gaps_off, barmerge.lookahead_on)
-wl_chart_day    = dayofmonth
-
-// ── Detect a new bar on the selected TF ───────────────────────────────────
-wl_new_tf_bar = ta.change(time(_wl_tf_norm)) != 0
-
-// ── For daily TF: detect day boundary and grab PREVIOUS DAY's last candle ─
-wl_tf_new_day   = ta.change(wl_tf_dow) != 0
-wl_pd_open  = ta.valuewhen(wl_tf_new_day, wl_tf_open,  0)
-wl_pd_high  = ta.valuewhen(wl_tf_new_day, wl_tf_high,  0)
-wl_pd_low   = ta.valuewhen(wl_tf_new_day, wl_tf_low,   0)
-wl_pd_close = ta.valuewhen(wl_tf_new_day, wl_tf_close, 0)
-
-// ── Choose which OHLC to use depending on mode ────────────────────────────
-wl_src_open  = _wl_is_daily ? wl_pd_open  : wl_tf_open
-wl_src_high  = _wl_is_daily ? wl_pd_high  : wl_tf_high
-wl_src_low   = _wl_is_daily ? wl_pd_low   : wl_tf_low
-wl_src_close = _wl_is_daily ? wl_pd_close : wl_tf_close
-
-// ── Candle colour & wick level ────────────────────────────────────────────
-wl_is_green   = wl_src_close >= wl_src_open
-
-// ── Intraday guard: skip if the source candle is NOT from today ───────────
-wl_same_day   = _wl_is_daily or (wl_tf_bar_day == wl_chart_day)
-
-// ── Detect timeframe boundary and chart alignment ─────────────────────────
-wl_change = ta.change(time(_wl_tf_norm)) != 0 and (timeframe.period != _wl_tf_norm)
-
-// ── Define dynamic boundary prices based on Highlight Type ────────────────
-wl_upper_active = (wl_highlight_type == "Close" and wl_is_green) or (wl_highlight_type == "Open" and not wl_is_green) or (wl_highlight_type == "Both")
-wl_lower_active = (wl_highlight_type == "Close" and not wl_is_green) or (wl_highlight_type == "Open" and wl_is_green) or (wl_highlight_type == "Both")
-
-wl_upper_top = wl_src_high
-wl_upper_bottom = wl_is_green ? wl_src_close : wl_src_open
-
-wl_lower_top = wl_is_green ? wl_src_open : wl_src_close
-wl_lower_bottom = wl_src_low
-
-// ── Define plot colors with breaks at session changes ─────────────────────
-wl_g_col = wl_enabled and wl_same_day and wl_upper_active and not wl_change ? wl_upper_col : na
-wl_r_col = wl_enabled and wl_same_day and wl_lower_active and not wl_change ? wl_lower_col : na
-
-wl_g_fill_col = wl_enabled and wl_same_day and wl_upper_active and not wl_change ? wl_upper_fill : na
-wl_r_fill_col = wl_enabled and wl_same_day and wl_lower_active and not wl_change ? wl_lower_fill : na
-
-// ── Plots ─────────────────────────────────────────────────────────────────
-// Upper Wick / Upper Highlight levels
-wl_g_top_plot    = plot(wl_enabled and wl_same_day and wl_upper_active ? wl_upper_top : na, title="WL Upper Top", color=wl_g_col, style=plot.style_linebr, linewidth=wl_linewidth)
-wl_g_bottom_plot = plot(wl_enabled and wl_same_day and wl_upper_active ? wl_upper_bottom : na, title="WL Upper Bottom", color=wl_g_col, style=plot.style_linebr, linewidth=wl_linewidth)
-fill(wl_g_top_plot, wl_g_bottom_plot, color=wl_enabled and wl_show_fill and wl_upper_active ? wl_g_fill_col : na, title="WL Upper Fill")
-
-// Lower Wick / Lower Highlight levels
-wl_r_top_plot    = plot(wl_enabled and wl_same_day and wl_lower_active ? wl_lower_top : na, title="WL Lower Top", color=wl_r_col, style=plot.style_linebr, linewidth=wl_linewidth)
-wl_r_bottom_plot = plot(wl_enabled and wl_same_day and wl_lower_active ? wl_lower_bottom : na, title="WL Lower Bottom", color=wl_r_col, style=plot.style_linebr, linewidth=wl_linewidth)
-fill(wl_r_top_plot, wl_r_bottom_plot, color=wl_enabled and wl_show_fill and wl_lower_active ? wl_r_fill_col : na, title="WL Lower Fill")
-
-// ── Label on the last bar ──────────────────────────────────────────────────
-var label wl_upper_lbl = na
-var label wl_lower_lbl = na
-if barstate.islast and wl_enabled and wl_show_label and wl_same_day
-    label.delete(wl_upper_lbl)
-    label.delete(wl_lower_lbl)
-    
-    if wl_upper_active
-        _wl_price = wl_upper_top
-        _wl_txt = "UW " + str.tostring(_wl_price, format.mintick)
-        wl_upper_lbl := label.new(x=bar_index, y=_wl_price, text=_wl_txt, color=color.new(color.black, 100), textcolor=wl_upper_col, style=label.style_label_left, size=_wl_label_sz)
-        
-    if wl_lower_active
-        _wl_price = wl_lower_bottom
-        _wl_txt = "LW " + str.tostring(_wl_price, format.mintick)
-        wl_lower_lbl := label.new(x=bar_index, y=_wl_price, text=_wl_txt, color=color.new(color.black, 100), textcolor=wl_lower_col, style=label.style_label_left, size=_wl_label_sz)
-
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Current Day High / Low  (CDHL)
-// ─────────────────────────────────────────────────────────────────────────────
-
-cdhl_timeframe   = input.timeframe("D", title="Timeframe",                              group="Day H/L")
-cdhl_high_col    = input.color(color.rgb(0, 220, 110),  "High",  group="Day H/L", inline="cdhl_colors")
-cdhl_low_col     = input.color(color.rgb(255, 80, 80),  "Low",   group="Day H/L", inline="cdhl_colors")
-cdhl_open_col    = input.color(color.rgb(150, 150, 255), "Open",  group="Day H/L", inline="cdhl_oc_colors")
-cdhl_close_col   = input.color(color.rgb(255, 200, 50),  "Close", group="Day H/L", inline="cdhl_oc_colors")
-cdhl_show_open   = input.bool(false, "Show Open",                 group="Day H/L", inline="cdhl_oc_toggle")
-cdhl_show_close  = input.bool(false, "Show Close",                group="Day H/L", inline="cdhl_oc_toggle")
-cdhl_linewidth   = input.int(1, "Width", minval=1, maxval=5,     group="Day H/L", inline="cdhl_colors")
-cdhl_line_style  = input.string("Dashed", "Style", options=["Solid","Dashed","Dotted"], group="Day H/L", inline="cdhl_style")
-cdhl_show_labels = input.bool(true, "Labels",                     group="Day H/L", inline="cdhl_style")
-cdhl_label_size  = input.string("Tiny", "Size", options=["Tiny","Small","Normal","Large"], group="Day H/L", inline="cdhl_style")
-
-_cdhl_line_style = switch cdhl_line_style
-    "Solid"  => line.style_solid
-    "Dotted" => line.style_dotted
-    =>          line.style_dashed
-
-_cdhl_label_sz = switch cdhl_label_size
-    "Small"  => size.small
-    "Normal" => size.normal
-    "Large"  => size.large
-    =>          size.tiny
-
-// Normalize timeframe
-cdhl_tf_norm = cdhl_timeframe == "" ? "D" : normalize_timeframe(str.tostring(cdhl_timeframe))
-
-// Detect a new session bar
-cdhl_new_session = ta.change(time(cdhl_tf_norm)) != 0
-
-var float cdhl_high = na
-var float cdhl_low  = na
-var float cdhl_open = na
-var float cdhl_close = na
-var int   cdhl_start_bar = na
-
-if cdhl_new_session or na(cdhl_high)
-    cdhl_high  := high
-    cdhl_low   := low
-    cdhl_open  := open
-    cdhl_close := close
-    cdhl_start_bar := bar_index
-else
-    cdhl_high  := math.max(cdhl_high, high)
-    cdhl_low   := math.min(cdhl_low, low)
-    cdhl_close := close
-
-var line  cdhl_high_line  = na
-var line  cdhl_low_line   = na
-var line  cdhl_open_line  = na
-var line  cdhl_close_line = na
-var label cdhl_high_label  = na
-var label cdhl_low_label   = na
-var label cdhl_open_label  = na
-var label cdhl_close_label = na
-
-if cdhl_enabled
-    if cdhl_new_session or na(cdhl_high_line)
-        line.delete(cdhl_high_line)
-        line.delete(cdhl_low_line)
-        line.delete(cdhl_open_line)
-        line.delete(cdhl_close_line)
-        label.delete(cdhl_high_label)
-        label.delete(cdhl_low_label)
-        label.delete(cdhl_open_label)
-        label.delete(cdhl_close_label)
-        
-        cdhl_high_line  := line.new(cdhl_start_bar, cdhl_high, bar_index, cdhl_high,
-             color=cdhl_high_col, width=cdhl_linewidth, style=_cdhl_line_style)
-        cdhl_low_line   := line.new(cdhl_start_bar, cdhl_low,  bar_index, cdhl_low,
-             color=cdhl_low_col,  width=cdhl_linewidth, style=_cdhl_line_style)
-        cdhl_open_line  := na
-        cdhl_close_line := na
-
-        if cdhl_show_open
-            cdhl_open_line  := line.new(cdhl_start_bar, cdhl_open,  bar_index, cdhl_open,
-                 color=cdhl_open_col, width=cdhl_linewidth, style=_cdhl_line_style)
-        if cdhl_show_close
-            cdhl_close_line := line.new(cdhl_start_bar, cdhl_close, bar_index, cdhl_close,
-                 color=cdhl_close_col, width=cdhl_linewidth, style=_cdhl_line_style)
-             
-        if cdhl_show_labels
-            cdhl_high_label  := label.new(bar_index, cdhl_high, "DH " + str.tostring(cdhl_high, format.mintick),
-                 color=color.new(color.black, 100), textcolor=cdhl_high_col,
-                 style=label.style_label_left, size=_cdhl_label_sz)
-            cdhl_low_label   := label.new(bar_index, cdhl_low,  "DL " + str.tostring(cdhl_low, format.mintick),
-                 color=color.new(color.black, 100), textcolor=cdhl_low_col,
-                 style=label.style_label_left, size=_cdhl_label_sz)
-            cdhl_open_label  := na
-            cdhl_close_label := na
-            if cdhl_show_open
-                cdhl_open_label  := label.new(bar_index, cdhl_open,  "DO " + str.tostring(cdhl_open, format.mintick),
-                     color=color.new(color.black, 100), textcolor=cdhl_open_col,
-                     style=label.style_label_left, size=_cdhl_label_sz)
-            if cdhl_show_close
-                cdhl_close_label := label.new(bar_index, cdhl_close, "DC " + str.tostring(cdhl_close, format.mintick),
-                     color=color.new(color.black, 100), textcolor=cdhl_close_col,
-                     style=label.style_label_left, size=_cdhl_label_sz)
-    else
-        line.set_x1(cdhl_high_line, cdhl_start_bar)
-        line.set_y1(cdhl_high_line, cdhl_high)
-        line.set_y2(cdhl_high_line, cdhl_high)
-        line.set_x2(cdhl_high_line, bar_index)
-        
-        line.set_x1(cdhl_low_line, cdhl_start_bar)
-        line.set_y1(cdhl_low_line, cdhl_low)
-        line.set_y2(cdhl_low_line, cdhl_low)
-        line.set_x2(cdhl_low_line, bar_index)
-
-        line.set_x1(cdhl_open_line, cdhl_start_bar)
-        line.set_y1(cdhl_open_line, cdhl_open)
-        line.set_y2(cdhl_open_line, cdhl_open)
-        line.set_x2(cdhl_open_line, bar_index)
-        line.set_color(cdhl_open_line, cdhl_show_open ? cdhl_open_col : color.new(color.black, 100))
-
-        line.set_x1(cdhl_close_line, cdhl_start_bar)
-        line.set_y1(cdhl_close_line, cdhl_close)
-        line.set_y2(cdhl_close_line, cdhl_close)
-        line.set_x2(cdhl_close_line, bar_index)
-        line.set_color(cdhl_close_line, cdhl_show_close ? cdhl_close_col : color.new(color.black, 100))
-        
-        if cdhl_show_labels
-            label.set_x(cdhl_high_label, bar_index)
-            label.set_y(cdhl_high_label, cdhl_high)
-            label.set_text(cdhl_high_label, "DH " + str.tostring(cdhl_high, format.mintick))
-            
-            label.set_x(cdhl_low_label, bar_index)
-            label.set_y(cdhl_low_label, cdhl_low)
-            label.set_text(cdhl_low_label, "DL " + str.tostring(cdhl_low, format.mintick))
-
-            if cdhl_show_open
-                if na(cdhl_open_label)
-                    cdhl_open_label := label.new(bar_index, cdhl_open, "DO " + str.tostring(cdhl_open, format.mintick),
-                         color=color.new(color.black, 100), textcolor=cdhl_open_col,
-                         style=label.style_label_left, size=_cdhl_label_sz)
-                else
-                    label.set_x(cdhl_open_label, bar_index)
-                    label.set_y(cdhl_open_label, cdhl_open)
-                    label.set_text(cdhl_open_label, "DO " + str.tostring(cdhl_open, format.mintick))
-            else
-                label.delete(cdhl_open_label)
-                cdhl_open_label := na
-
-            if cdhl_show_close
-                if na(cdhl_close_label)
-                    cdhl_close_label := label.new(bar_index, cdhl_close, "DC " + str.tostring(cdhl_close, format.mintick),
-                         color=color.new(color.black, 100), textcolor=cdhl_close_col,
-                         style=label.style_label_left, size=_cdhl_label_sz)
-                else
-                    label.set_x(cdhl_close_label, bar_index)
-                    label.set_y(cdhl_close_label, cdhl_close)
-                    label.set_text(cdhl_close_label, "DC " + str.tostring(cdhl_close, format.mintick))
-            else
-                label.delete(cdhl_close_label)
-                cdhl_close_label := na
-else
-    line.delete(cdhl_high_line)
-    line.delete(cdhl_low_line)
-    line.delete(cdhl_open_line)
-    line.delete(cdhl_close_line)
-    label.delete(cdhl_high_label)
-    label.delete(cdhl_low_label)
-    label.delete(cdhl_open_label)
-    label.delete(cdhl_close_label)
-    cdhl_high_line  := na
-    cdhl_low_line   := na
-    cdhl_open_line  := na
-    cdhl_close_line := na
-    cdhl_high_label  := na
-    cdhl_low_label   := na
-    cdhl_open_label  := na
-    cdhl_close_label := na
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Candle H/L Lines
-// ─────────────────────────────────────────────────────────────────────────────
-// Marks the High and Low of every candle on the Source Timeframe and extends
-// each line until the end of the enclosing Extension Timeframe period.
-// e.g. Source = 5m, Extension = 60m  →  each 5-min candle's H/L line runs
-// until the end of the current 1-hour block, then freezes in place.
-// ─────────────────────────────────────────────────────────────────────────────
-
-chl_src_tf      = input.timeframe("5",  "Source Timeframe",
-     tooltip="Candle timeframe whose High & Low are marked (e.g. '5' for 5-min)",
-     group="Candle H/L Lines")
-chl_ext_tf      = input.timeframe("60", "Extension Timeframe",
-     tooltip="Each H/L line extends until the end of this timeframe's period (e.g. '60' for 1-hour)",
-     group="Candle H/L Lines")
-
-chl_high_col    = input.color(color.rgb(255, 80,  80),  "High", group="Candle H/L Lines", inline="chl_colors")
-chl_low_col     = input.color(color.rgb(80,  200, 120), "Low",  group="Candle H/L Lines", inline="chl_colors")
-
-chl_show_fill   = input.bool(true,  "Fill",                                              group="Candle H/L Lines", inline="chl_fill")
-chl_fill_col    = input.color(color.new(color.gray, 80), "",                             group="Candle H/L Lines", inline="chl_fill")
-
-chl_linewidth   = input.int(1, "Width", minval=1, maxval=5,                                group="Candle H/L Lines", inline="chl_style")
-chl_line_style  = input.string("Dashed", "Style", options=["Solid","Dashed","Dotted"],    group="Candle H/L Lines", inline="chl_style")
-chl_show_labels = input.bool(true, "Labels",                                               group="Candle H/L Lines", inline="chl_label_opt")
-chl_label_size  = input.string("Tiny", "Size", options=["Tiny","Small","Normal","Large"], group="Candle H/L Lines", inline="chl_label_opt")
-chl_max_lines   = input.int(100, "Max Lines", minval=10, maxval=500,
-     tooltip="Maximum number of H and L lines to keep on the chart. Oldest lines are deleted first.",
-     group="Candle H/L Lines")
-
-_chl_line_style = switch chl_line_style
-    "Solid"  => line.style_solid
-    "Dotted" => line.style_dotted
-    =>          line.style_dashed
-
-_chl_label_sz = switch chl_label_size
-    "Small"  => size.small
-    "Normal" => size.normal
-    "Large"  => size.large
-    =>          size.tiny
-
-chl_src_tf_norm = normalize_timeframe(str.tostring(chl_src_tf))
-chl_ext_tf_norm = normalize_timeframe(str.tostring(chl_ext_tf))
-
-// ── New-bar detectors for source and extension timeframes ─────────────────────
-chl_new_src = ta.change(time(chl_src_tf_norm)) != 0
-chl_new_ext = ta.change(time(chl_ext_tf_norm)) != 0
-
-// ── Fetch H/L from the source timeframe ──────────────────────────────────────
-[chl_src_high, chl_src_low] = request.security(
-     syminfo.tickerid, chl_src_tf_norm,
-     [high, low],
-     barmerge.gaps_off, barmerge.lookahead_on)
-
-// ── Track which bar the current extension period began on ─────────────────────
-// Lines whose x1 >= chl_ext_period_start are still "active" and get extended
-// every bar. Lines from previous periods have x1 < chl_ext_period_start and
-// are left frozen as historical reference levels.
-var int chl_ext_period_start = na
-
-if chl_new_ext or na(chl_ext_period_start)
-    chl_ext_period_start := bar_index
-
-// ── Persistent arrays for drawn objects ──────────────────────────────────────
-var line[]  chl_high_lines  = array.new_line()
-var line[]  chl_low_lines   = array.new_line()
-var box[]   chl_boxes       = array.new_box()
-var label[] chl_high_labels = array.new_label()
-var label[] chl_low_labels  = array.new_label()
-
-if chl_enabled
-    // ── On the FIRST source-TF candle of each extension period: draw H and L lines ──
-    if chl_new_ext
-        _h_line = line.new(bar_index, chl_src_high, bar_index, chl_src_high,
-             color=chl_high_col, width=chl_linewidth, style=_chl_line_style)
-        _l_line = line.new(bar_index, chl_src_low,  bar_index, chl_src_low,
-             color=chl_low_col,  width=chl_linewidth, style=_chl_line_style)
-        array.push(chl_high_lines, _h_line)
-        array.push(chl_low_lines,  _l_line)
-
-        // Prune oldest lines once budget is exceeded
-        while array.size(chl_high_lines) > chl_max_lines
-            line.delete(array.shift(chl_high_lines))
-        while array.size(chl_low_lines) > chl_max_lines
-            line.delete(array.shift(chl_low_lines))
-
-        // ── Fill box between High and Low ─────────────────────────────────────
-        if chl_show_fill
-            _bx = box.new(bar_index, chl_src_high, bar_index, chl_src_low,
-                 border_color=na, bgcolor=chl_fill_col)
-            array.push(chl_boxes, _bx)
-            while array.size(chl_boxes) > chl_max_lines
-                box.delete(array.shift(chl_boxes))
-
-        // ── Labels at the left edge of each line ─────────────────────────────
-        if chl_show_labels
-            _h_lbl = label.new(bar_index, chl_src_high, "H",
-                 color=color.new(color.black, 100), textcolor=chl_high_col,
-                 style=label.style_label_down, size=_chl_label_sz)
-            _l_lbl = label.new(bar_index, chl_src_low, "L",
-                 color=color.new(color.black, 100), textcolor=chl_low_col,
-                 style=label.style_label_up,   size=_chl_label_sz)
-            array.push(chl_high_labels, _h_lbl)
-            array.push(chl_low_labels,  _l_lbl)
-            while array.size(chl_high_labels) > chl_max_lines
-                label.delete(array.shift(chl_high_labels))
-            while array.size(chl_low_labels) > chl_max_lines
-                label.delete(array.shift(chl_low_labels))
-
-    // ── Every bar: extend all lines that belong to the active period ──────────
-    // (lines whose x1 >= start of current extension period)
-    if not na(chl_ext_period_start)
-        _chl_hn = array.size(chl_high_lines)
-        if _chl_hn > 0
-            for i = 0 to _chl_hn - 1
-                _ln = array.get(chl_high_lines, i)
-                if not na(_ln) and line.get_x1(_ln) >= chl_ext_period_start
-                    line.set_x2(_ln, bar_index)
-
-        _chl_ln = array.size(chl_low_lines)
-        if _chl_ln > 0
-            for i = 0 to _chl_ln - 1
-                _ln = array.get(chl_low_lines, i)
-                if not na(_ln) and line.get_x1(_ln) >= chl_ext_period_start
-                    line.set_x2(_ln, bar_index)
-
-        // ── Extend fill boxes for the active period ───────────────────────────
-        _chl_bn = array.size(chl_boxes)
-        if _chl_bn > 0
-            for i = 0 to _chl_bn - 1
-                _bx = array.get(chl_boxes, i)
-                if not na(_bx) and box.get_left(_bx) >= chl_ext_period_start
-                    box.set_right(_bx, bar_index)
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Jurik Trend Change (JTC)
-// ─────────────────────────────────────────────────────────────────────────────
-
-jtc_timeframe    = input.timeframe('', title='Timeframe',                              group="Jurik Trend Change")
-jtc_src_type     = input.string("Close", "Source Type", options=["Close", "Open", "High", "Low", "HL2", "HLC3", "OHLC4", "MA", "EMA", "SMA", "WMA", "HMA", "RMA", "VWMA"], group="Jurik Trend Change")
-jtc_len          = input.int(21, "Length", minval=1,                                    group="Jurik Trend Change")
-jtc_phase        = input.int(50, "Phase",  minval=-100, maxval=100,                     group="Jurik Trend Change", inline="jtc_params")
-jtc_power        = input.int(2,  "Power",  minval=1,    maxval=10,                      group="Jurik Trend Change", inline="jtc_params")
-jtc_show_jma     = input.bool(false, "Show JMA Line",                                   group="Jurik Trend Change")
-jtc_bull_col     = input.color(color.rgb(0, 255, 8), "Bullish Color",                     group="Jurik Trend Change", inline="jtc_colors")
-jtc_bear_col     = input.color(color.rgb(255, 0, 0), "Bearish Color",                     group="Jurik Trend Change", inline="jtc_colors")
-jtc_linewidth    = input.int(1, "Width", minval=1, maxval=5,                            group="Jurik Trend Change", inline="jtc_colors")
-jtc_line_style   = input.string("Solid", "Style", options=["Solid","Dashed","Dotted"], group="Jurik Trend Change", inline="jtc_style")
-jtc_show_fill    = input.bool(true, "Show Fill Zone",                                   group="Jurik Trend Change", inline="jtc_fill")
-jtc_fill_trans   = input.int(85, "Fill Transparency", minval=0, maxval=100,             group="Jurik Trend Change", inline="jtc_fill")
-jtc_show_labels  = input.bool(true, "Labels",                                           group="Jurik Trend Change", inline="jtc_lbl")
-jtc_label_size   = input.string("Tiny", "Size", options=["Tiny","Small","Normal","Large"], group="Jurik Trend Change", inline="jtc_lbl")
-jtc_max_signals  = input.int(100, "Max Signals", minval=10, maxval=500, tooltip="Maximum number of historical trend levels to keep on chart", group="Jurik Trend Change")
-
-_jtc_line_style = switch jtc_line_style
-    "Solid"  => line.style_solid
-    "Dotted" => line.style_dotted
-    =>          line.style_dashed
-
-_jtc_label_sz = switch jtc_label_size
-    "Small"  => size.small
-    "Normal" => size.normal
-    "Large"  => size.large
-    =>          size.tiny
-
-jtc_tf_norm = normalize_timeframe(str.tostring(jtc_timeframe))
-
-jtc_jma_expr = jma_calc(get_jma_source(jtc_src_type, jtc_len), jtc_len, jtc_phase, jtc_power)
-
-// Calculate trend and flips
-jtc_diff = jtc_jma_expr - nz(jtc_jma_expr[1])
-jtc_trend = ta.valuewhen(jtc_diff != 0, jtc_diff, 0) > 0 ? 1 : -1
-jtc_flip_up_expr = jtc_trend == 1 and nz(jtc_trend[1]) == -1
-jtc_flip_dn_expr = jtc_trend == -1 and nz(jtc_trend[1]) == 1
-
-// Multi-Timeframe security request if higher timeframe is selected
-[jtc_htf_jma_raw, jtc_htf_high, jtc_htf_low, jtc_htf_close, jtc_htf_flip_up, jtc_htf_flip_dn, jtc_htf_trend] = request.security(
-     syminfo.tickerid, jtc_tf_norm,
-     [jtc_jma_expr, high, low, close, jtc_flip_up_expr, jtc_flip_dn_expr, jtc_trend],
-     barmerge.gaps_off, barmerge.lookahead_on)
-
-jtc_is_chart_tf = str.tostring(jtc_timeframe) == ""
-
-jtc_chart_jma = jma_calc(get_jma_source(jtc_src_type, jtc_len), jtc_len, jtc_phase, jtc_power)
-jtc_chart_diff = jtc_chart_jma - nz(jtc_chart_jma[1])
-jtc_chart_trend = ta.valuewhen(jtc_chart_diff != 0, jtc_chart_diff, 0) > 0 ? 1 : -1
-jtc_chart_flip_up = jtc_chart_trend == 1 and nz(jtc_chart_trend[1]) == -1
-jtc_chart_flip_dn = jtc_chart_trend == -1 and nz(jtc_chart_trend[1]) == 1
-
-jtc_track_high  = jtc_is_chart_tf ? high  : jtc_htf_high
-jtc_track_low   = jtc_is_chart_tf ? low   : jtc_htf_low
-jtc_track_close = jtc_is_chart_tf ? close : jtc_htf_close
-jtc_track_trend = jtc_is_chart_tf ? jtc_chart_trend : jtc_htf_trend
-
-// HTF JMA linear interpolation smoothing
-var float jtc_jma_curr = na
-var float jtc_jma_prev = na
-var int jtc_jma_bars_since_change = 0
-var float jtc_htf_jma_smooth = na
-
-if ta.change(jtc_htf_jma_raw) != 0
-    jtc_jma_prev := na(jtc_htf_jma_smooth[1]) ? jtc_htf_jma_raw : jtc_htf_jma_smooth[1]
-    jtc_jma_curr := jtc_htf_jma_raw
-    jtc_jma_bars_since_change := 0
-else
-    jtc_jma_bars_since_change += 1
-
-var int jtc_jma_bar_length = 15
-if ta.change(jtc_htf_jma_raw) != 0 and not na(jtc_jma_prev)
-    jtc_jma_bar_length := math.max(jtc_jma_bars_since_change[1] + 1, 1)
-
-jtc_htf_jma_smooth := na(jtc_jma_prev) ? jtc_htf_jma_raw : (jtc_jma_prev + (jtc_jma_curr - jtc_jma_prev) * math.min(jtc_jma_bars_since_change + 1, jtc_jma_bar_length) / jtc_jma_bar_length)
-
-jtc_track_jma = jtc_is_chart_tf ? jtc_chart_jma : jtc_htf_jma_smooth
-
-jtc_is_newbar = jtc_is_chart_tf ? true : (ta.change(time(jtc_tf_norm)) != 0)
-jtc_flip_up = (jtc_is_chart_tf ? jtc_chart_flip_up : jtc_htf_flip_up) and jtc_is_newbar
-jtc_flip_dn = (jtc_is_chart_tf ? jtc_chart_flip_dn : jtc_htf_flip_dn) and jtc_is_newbar
-
-// Track HTF candle start indices
-var int jtc_htf_period_start = na
-var int jtc_htf_period_start_prev = na
-
-jtc_new_htf_bar = jtc_is_chart_tf ? ta.change(time) != 0 : jtc_is_newbar
-if jtc_new_htf_bar or na(jtc_htf_period_start)
-    jtc_htf_period_start_prev := jtc_htf_period_start
-    jtc_htf_period_start := bar_index
-
-// Plot JTC JMA line
-jtc_jma_color = jtc_track_trend == 1 ? jtc_bull_col : jtc_track_trend == -1 ? jtc_bear_col : color.gray
-plot(jtc_enabled and jtc_show_jma ? jtc_track_jma : na, title="JTC JMA", color=jtc_jma_color, linewidth=jtc_linewidth)
-
-// Drawing Logic
-var line[]  jtc_high_lines  = array.new_line()
-var line[]  jtc_low_lines   = array.new_line()
-var box[]   jtc_boxes       = array.new_box()
-var label[] jtc_labels      = array.new_label()
-
-var line jtc_prev_high_line = na
-var line jtc_prev_low_line  = na
-var box  jtc_prev_box       = na
-
-if jtc_enabled and (jtc_flip_up or jtc_flip_dn)
-    // Identify exact candle details
-    jtc_track_high_prev = jtc_is_chart_tf ? high[1] : jtc_htf_high[1]
-    jtc_track_low_prev  = jtc_is_chart_tf ? low[1]  : jtc_htf_low[1]
-    jtc_start_bar       = jtc_is_chart_tf ? bar_index - 1 : jtc_htf_period_start_prev
-
-    // Stop the previous trend levels
-    if not na(jtc_prev_high_line)
-        line.set_x2(jtc_prev_high_line, jtc_start_bar)
-        line.set_extend(jtc_prev_high_line, extend.none)
-    if not na(jtc_prev_low_line)
-        line.set_x2(jtc_prev_low_line, jtc_start_bar)
-        line.set_extend(jtc_prev_low_line, extend.none)
-    if not na(jtc_prev_box)
-        box.set_right(jtc_prev_box, jtc_start_bar)
-
-    // Setup color for new levels
-    _line_col = jtc_flip_up ? jtc_bull_col : jtc_bear_col
-    _fill_col = color.new(_line_col, jtc_fill_trans)
-
-    // Create new levels at the high and low of the trend change candle
-    _new_high_line = line.new(jtc_start_bar, jtc_track_high_prev, bar_index + 1, jtc_track_high_prev,
-         xloc=xloc.bar_index, extend=extend.right,
-         color=_line_col, width=jtc_linewidth, style=_jtc_line_style)
-         
-    _new_low_line = line.new(jtc_start_bar, jtc_track_low_prev, bar_index + 1, jtc_track_low_prev,
-         xloc=xloc.bar_index, extend=extend.right,
-         color=_line_col, width=jtc_linewidth, style=_jtc_line_style)
-
-    box _new_box = na
-    if jtc_show_fill
-        _new_box := box.new(jtc_start_bar, jtc_track_high_prev, bar_index + 1, jtc_track_low_prev,
-             border_color=na, bgcolor=_fill_col)
-
-    array.push(jtc_high_lines, _new_high_line)
-    array.push(jtc_low_lines,  _new_low_line)
-    if not na(_new_box)
-        array.push(jtc_boxes, _new_box)
-
-    // Manage budget
-    while array.size(jtc_high_lines) > jtc_max_signals
-        line.delete(array.shift(jtc_high_lines))
-    while array.size(jtc_low_lines) > jtc_max_signals
-        line.delete(array.shift(jtc_low_lines))
-    while array.size(jtc_boxes) > jtc_max_signals
-        box.delete(array.shift(jtc_boxes))
-
-    jtc_prev_high_line := _new_high_line
-    jtc_prev_low_line  := _new_low_line
-    jtc_prev_box       := _new_box
-
-    // Labels at the trend change candle
-    if jtc_show_labels
-        _lbl_y_high = jtc_track_high_prev + labelOffset
-        _lbl_y_low  = jtc_track_low_prev - labelOffset
-        _lbl_style_high = label.style_label_down
-        _lbl_style_low  = label.style_label_up
-        
-        _lbl_high = label.new(jtc_start_bar, _lbl_y_high, "JTC H",
-             color=color.new(color.black, 100), textcolor=_line_col,
-             style=_lbl_style_high, size=_jtc_label_sz)
-             
-        _lbl_low = label.new(jtc_start_bar, _lbl_y_low, "JTC L",
-             color=color.new(color.black, 100), textcolor=_line_col,
-             style=_lbl_style_low, size=_jtc_label_sz)
-
-        array.push(jtc_labels, _lbl_high)
-        array.push(jtc_labels, _lbl_low)
-        while array.size(jtc_labels) > jtc_max_signals * 2
-            label.delete(array.shift(jtc_labels))
-
-// Extend active box on every bar
-if jtc_enabled and not na(jtc_prev_box)
-    box.set_right(jtc_prev_box, bar_index)
-
-// Alert conditions
-alertcondition(jtc_enabled and jtc_flip_up, title="JTC Bullish Trend Change", message="{{ticker}} — Jurik Trend changed to BULLISH on {{interval}}")
-alertcondition(jtc_enabled and jtc_flip_dn, title="JTC Bearish Trend Change", message="{{ticker}} — Jurik Trend changed to BEARISH on {{interval}}")
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Multi-Timeframe Time Display
-// ─────────────────────────────────────────────────────────────────────────────
-
-tft_position   = input.string("Top Right", "Position",
-     options=["Top Left","Top Right","Bottom Left","Bottom Right","Middle Right","Middle Left"],
-     group="TF Time Panel")
-tft_text_size  = input.string("Small", "Text Size",
-     options=["Tiny","Small","Normal","Large"],
-     group="TF Time Panel")
-tft_show_1m   = input.bool(true,  "1m",  group="TF Time Panel", inline="tft_tfs")
-tft_show_5m   = input.bool(true,  "5m",  group="TF Time Panel", inline="tft_tfs")
-tft_show_15m  = input.bool(true,  "15m", group="TF Time Panel", inline="tft_tfs")
-tft_show_1h   = input.bool(true,  "1h",  group="TF Time Panel", inline="tft_tfs")
-tft_show_1d   = input.bool(true,  "1D",  group="TF Time Panel", inline="tft_tfs")
-
-// Colors
-tft_header_bg   = input.color(color.rgb(30, 30, 40),     "Header BG",  group="TF Time Panel", inline="tft_header_col")
-tft_header_text = input.color(color.rgb(180, 180, 255),  "Text",       group="TF Time Panel", inline="tft_header_col")
-tft_row_bg      = input.color(color.rgb(15, 15, 25, 20), "Row BG",     group="TF Time Panel", inline="tft_row_col")
-tft_row_text    = input.color(color.rgb(220, 220, 220),  "Row Text",   group="TF Time Panel", inline="tft_row_col")
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Hourly Trading System (HTS)
-// ─────────────────────────────────────────────────────────────────────────────
-
-var hts_t1 = "Sets the color for the 1-Hour Open line. Changing the color helps distinguish it from other lines on the chart. \n\nChoose between displaying the 1-Hour Open as a Line or a Zone. A zone shows an area around the open price, providing a visual representation of a price range. \n\nSets the line style for the 1-Hour Open (Solid, Dotted, Dashed). Different styles can help visually differentiate the lines on your chart."
-var hts_t2 = "Sets the color for the 4-Hour Open line. Adjusting the color can help you easily identify this line on your chart. \n\nSets the line style for the 4-Hour Open (Solid, Dotted, Dashed). Different styles can help visually differentiate the lines on your chart."
-var hts_t3 = "Specifies the width of the zone around the 1-Hour Open as a percentage. Increasing this value widens the zone, showing a larger range around the open price."
-var hts_t10 = "Sets the timeframe for higher timeframe candles. Changing this value adjusts the period over which higher timeframe candles are calculated."
-var hts_t11 = "Sets the number of higher timeframe candles to display. Increasing this value shows more candles on the chart."
-var hts_t12 = "Sets the location for higher timeframe candles. Adjusting this value moves the higher timeframe candles left or right on the chart."
-var hts_t_sess  = "Enable for markets with a fixed session open time, e.g. Nifty (9:15 AM IST). When enabled, 1-hour and 4-hour blocks are counted from the session start time rather than standard clock hours. Disable for 24/7 markets like Bitcoin where clock-based hours (00:00, 01:00, ...) are used."
-
-hts_h_col      = input.color(color.rgb(105, 255, 190), title="1-Hour Open", group="Hourly Trading System - Levels", inline="hts_h")
-hts_h_line_box = input.string("Zone", title="", options=["Line", "Zone"], group="Hourly Trading System - Levels", inline="hts_h")
-hts_h_style    = input.string("Solid", title="", options=["Solid", "Dotted", "Dashed"], group="Hourly Trading System - Levels", inline="hts_h")
-hts_h_width    = input.int(1, "", 1, 4, group="Hourly Trading System - Levels", inline="hts_h", tooltip=hts_t1)
-
-hts_h4_col     = input.color(color.rgb(105, 255, 190), "4-Hour Open", group="Hourly Trading System - Levels", inline="hts_h4")
-hts_h4_style   = input.string("Dashed", title="", options=["Solid", "Dotted", "Dashed"], group="Hourly Trading System - Levels", inline="hts_h4", tooltip = hts_t2)
-hts_h4_width   = input.int(1, "", 1, 4, group="Hourly Trading System - Levels", inline="hts_h4")
-hts_zoneDev    = input.float(1,"Zone width",minval=0,step=.1, group="Hourly Trading System - Levels", inline="", tooltip = hts_t3)/10000
-
-hts_tf       = input.timeframe("60","Timeframe", group="Hourly Trading System - HTF Candles", tooltip = hts_t10)
-hts_numb     = input.int(2,"Nbr of Candles",minval=0, maxval=20, group="Hourly Trading System - HTF Candles", tooltip = hts_t11)
-hts_dn_col   = input.color(color.new(color.red,10), title="Dn", inline="Candles", group="Hourly Trading System - HTF Candles")
-hts_dn_wick  = input.color(color.new(color.red,0), title="Wick", inline="Candles", group="Hourly Trading System - HTF Candles")
-hts_up_col   = input.color(color.new(color.lime,10), title="Up",inline="Candles", group="Hourly Trading System - HTF Candles")
-hts_up_wick  = input.color(color.new(color.lime,0), title="Wick", inline="Candles", group="Hourly Trading System - HTF Candles")
-hts_loc      = input.int(2,"Location", group="Location Settings", tooltip = hts_t12)
-
-hts_useSession = input.bool(false, "Session-Based Hours", group="Hourly Trading System - Session Settings", tooltip=hts_t_sess)
-hts_sess_h     = input.int(9,  "Session Start Hour",   minval=0, maxval=23, group="Hourly Trading System - Session Settings")
-hts_sess_m     = input.int(15, "Session Start Minute", minval=0, maxval=59, group="Hourly Trading System - Session Settings")
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Horizontal Lines (Ported from SKT Lines)
-// ─────────────────────────────────────────────────────────────────────────────
-
-skt_hl_color     = input.color(color.new(color.white, 0), "Color", group = "Horizontal Lines")
-skt_hl_baseSource= input.string("Current Price", "Base Price Source", options=["Current Price", "Custom Price"], group = "Horizontal Lines")
-skt_hl_customBase= input.float(51000.0, "Custom Base Price", group = "Horizontal Lines")
-skt_hl_increment = input.float(100.0, "Increment Levels", group = "Horizontal Lines")
-skt_hl_maxLines  = input.int(10, "Max Lines", minval = 1, group = "Horizontal Lines")
-skt_hl_width     = input.int(2, "Line Width", minval = 1, maxval = 5, group = "Horizontal Lines")
-skt_hl_style     = input.string("Solid", "Line Style", options=["Solid","Dashed","Dotted"], group = "Horizontal Lines")
-skt_hl_labelSize = input.string("Small", "Label Size", options=["Tiny","Small","Normal","Large","Huge"], group = "Horizontal Lines")
-skt_hl_labelPos  = input.string("Right", "Label Position", options=["Right","Left"], group = "Horizontal Lines")
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Timeline Breaks (Ported from SKT Lines)
-// ─────────────────────────────────────────────────────────────────────────────
-
-skt_tb_tf         = input.string('15m', 'Timeframe', options=['1m', '5m', '15m', '1hr', '1D'], group='Timeline Breaks')
-skt_tb_days       = input.int(1, 'No. of days', minval=1, maxval=30, group='Timeline Breaks')
-skt_tb_color      = input.color(color.new(color.gray, 80), 'Line Color', group='Timeline Breaks')
-skt_tb_line_width = input.int(1, 'Line Width', minval=1, maxval=4, group='Timeline Breaks')
-
-// ── Helper: seconds until next bar close for a given TF (in minutes) ────────
-bar_remaining_sec(tf_minutes) =>
-    tf_ms  = tf_minutes * 60 * 1000
-    now_ms = timenow
-    int((tf_ms - (now_ms % tf_ms)) / 1000)
-
-// ── Helper: countdown as seconds  e.g. "45s" (for 1m bar) ──────────────────
-countdown_secs(sec) =>
-    str.tostring(sec) + "s"
-
-// ── Helper: countdown as minutes  e.g. "3m" (for 5m / 15m / 1h / 1D) ───────
-countdown_mins(sec) =>
-    str.tostring(int(sec / 60)) + "m"
-
-
-// ── Table position mapping ───────────────────────────────────────────────────
-_tft_pos = switch tft_position
-    "Top Left"      => position.top_left
-    "Top Right"     => position.top_right
-    "Bottom Left"   => position.bottom_left
-    "Bottom Right"  => position.bottom_right
-    "Middle Right"  => position.middle_right
-    "Middle Left"   => position.middle_left
-    =>                 position.top_right
-
-_tft_text_sz = switch tft_text_size
-    "Tiny"   => size.tiny
-    "Small"  => size.small
-    "Normal" => size.normal
-    "Large"  => size.large
-    =>          size.small
-
-// ── Build the table on the last bar ─────────────────────────────────────────
-var table tft_table = na
-
-if barstate.islast and tf_time_enabled
-    _rows = 1 +
-         (tft_show_1m  ? 1 : 0) +
-         (tft_show_5m  ? 1 : 0) +
-         (tft_show_15m ? 1 : 0) +
-         (tft_show_1h  ? 1 : 0) +
-         (tft_show_1d  ? 1 : 0)
-
-    table.delete(tft_table)
-    tft_table := table.new(_tft_pos, 2, _rows,
-         border_color=tft_header_bg, border_width=1,
-         frame_color=tft_header_bg,  frame_width=1)
-
-    // ── Header ──────────────────────────────────────────────────────────────
-    table.cell(tft_table, 0, 0, "TF",    text_color=tft_header_text, bgcolor=tft_header_bg, text_size=_tft_text_sz, text_halign=text.align_center)
-    table.cell(tft_table, 1, 0, "Timer", text_color=tft_header_text, bgcolor=tft_header_bg, text_size=_tft_text_sz, text_halign=text.align_center)
-
-    var int _row = 1
-    _row := 1
-
-    // ── 1m ───────────────────────────────────────────────────────────────────
-    if tft_show_1m
-        _rem1 = bar_remaining_sec(1)
-        table.cell(tft_table, 0, _row, "1m",                 text_color=tft_row_text, bgcolor=tft_row_bg, text_size=_tft_text_sz, text_halign=text.align_center)
-        table.cell(tft_table, 1, _row, countdown_secs(_rem1), text_color=tft_row_text, bgcolor=tft_row_bg, text_size=_tft_text_sz, text_halign=text.align_center)
-        _row += 1
-
-    // ── 5m ───────────────────────────────────────────────────────────────────
-    if tft_show_5m
-        _rem5 = bar_remaining_sec(5)
-        table.cell(tft_table, 0, _row, "5m",                 text_color=tft_row_text, bgcolor=tft_row_bg, text_size=_tft_text_sz, text_halign=text.align_center)
-        table.cell(tft_table, 1, _row, countdown_mins(_rem5), text_color=tft_row_text, bgcolor=tft_row_bg, text_size=_tft_text_sz, text_halign=text.align_center)
-        _row += 1
-
-    // ── 15m ──────────────────────────────────────────────────────────────────
-    if tft_show_15m
-        _rem15 = bar_remaining_sec(15)
-        table.cell(tft_table, 0, _row, "15m",                  text_color=tft_row_text, bgcolor=tft_row_bg, text_size=_tft_text_sz, text_halign=text.align_center)
-        table.cell(tft_table, 1, _row, countdown_mins(_rem15),  text_color=tft_row_text, bgcolor=tft_row_bg, text_size=_tft_text_sz, text_halign=text.align_center)
-        _row += 1
-
-    // ── 1h ───────────────────────────────────────────────────────────────────
-    if tft_show_1h
-        _rem60 = bar_remaining_sec(60)
-        table.cell(tft_table, 0, _row, "1h",                   text_color=tft_row_text, bgcolor=tft_row_bg, text_size=_tft_text_sz, text_halign=text.align_center)
-        table.cell(tft_table, 1, _row, countdown_mins(_rem60),  text_color=tft_row_text, bgcolor=tft_row_bg, text_size=_tft_text_sz, text_halign=text.align_center)
-        _row += 1
-
-    // ── 1D ───────────────────────────────────────────────────────────────────
-    if tft_show_1d
-        _rem1d = bar_remaining_sec(60 * 24)
-        table.cell(tft_table, 0, _row, "1D",                   text_color=tft_row_text, bgcolor=tft_row_bg, text_size=_tft_text_sz, text_halign=text.align_center)
-        table.cell(tft_table, 1, _row, countdown_mins(_rem1d),  text_color=tft_row_text, bgcolor=tft_row_bg, text_size=_tft_text_sz, text_halign=text.align_center)
-
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Hourly Trading System Feature Execution
-// ─────────────────────────────────────────────────────────────────────────────
-
-// Global variables / security request (always evaluated globally in Pine v6)
-var line hts_line1 = na
-var line hts_line2 = na
-var box  hts_box1  = na
-var box  hts_box2  = na
-
-hts_H_StyleOption  = hts_Style(hts_h_style)
-hts_H4_StyleOption = hts_Style(hts_h4_style)
-
-// Time calculations (evaluated globally)
-hts_sess_start_total  = hts_sess_h * 60 + hts_sess_m
-hts_elapsed_sess      = hour(time)    * 60 + minute(time)    - hts_sess_start_total
-hts_elapsed_sess_prev = hour(time[1]) * 60 + minute(time[1]) - hts_sess_start_total
-
-hts_time_hour      = hts_useSession ? (hts_elapsed_sess      >= 0 ? math.floor(hts_elapsed_sess      / 60) : -1) : hour(time)
-hts_time_hour_prev = hts_useSession ? (hts_elapsed_sess_prev >= 0 ? math.floor(hts_elapsed_sess_prev / 60) : -1) : hour(time[1])
-hts_new_1h         = hts_time_hour != hts_time_hour_prev
-
-hts_4h_blk_cur  = hts_useSession ? (hts_elapsed_sess      >= 0 ? math.floor(hts_elapsed_sess      / 240) : -1) : math.floor(hour(time)    / 4)
-hts_4h_blk_prev = hts_useSession ? (hts_elapsed_sess_prev >= 0 ? math.floor(hts_elapsed_sess_prev / 240) : -1) : math.floor(hour(time[1]) / 4)
-
-hts_time_4hour = timeframe.isintraday and hts_4h_blk_cur != hts_4h_blk_prev and
-     (hts_useSession ? hts_elapsed_sess >= 0 : (minute(time) == 0 and hour(time) % 4 == 0))
-
-// HTF candle variables
-hts_b = bar_index
-var hts_candle1 = HTS_HTF.new(array.new<box>(hts_numb), array.new<line>(hts_numb), array.new<line>(hts_numb), array.new<float>(hts_numb*2))
-[hts_o, hts_h, hts_l, hts_c] = request.security(syminfo.tickerid, hts_tf, [open, high, low, close], lookahead=barmerge.lookahead_on)
-
-hts_tfs = str.tonumber(hts_tf)
-if str.tostring(hts_tf) == "1D"
-    hts_tfs := 1440
-hts_error = str.tonumber(timeframe.period) >= hts_tfs
-
-if hts_enabled
-    // 1-Hour Open Line
-    if hts_new_1h
-        if hts_h_line_box == "Line"
-            hts_line2 := hts_Line(time, open, 3600000, hts_h_col, hts_H_StyleOption, hts_h_width)
+        _n_c := line.new(_fc_day_t1, _fc_C, _fc_day_t2, _fc_C, xloc=xloc.bar_time,
+             extend=extend.none, color=fc_close_col, width=fc_linewidth, style=line.style_solid)
+        array.push(_fc_c_lns, _n_c)
+    if fc_ext_enabled
+        _n_et := line.new(_fc_day_t1, _fc_extT, _fc_day_t2, _fc_extT, xloc=xloc.bar_time,
+             extend=extend.none, color=fc_ext_top_col, width=fc_ext_width, style=_fc_ext_ls)
+        array.push(_fc_et_lns, _n_et)
+        _n_eb := line.new(_fc_day_t1, _fc_extB, _fc_day_t2, _fc_extB, xloc=xloc.bar_time,
+             extend=extend.none, color=fc_ext_bot_col, width=fc_ext_width, style=_fc_ext_ls)
+        array.push(_fc_eb_lns, _n_eb)
+        if fc_ext_show_mid
+            // Upper ext mid: between High and ExtTop
+            _n_eum := line.new(_fc_day_t1, _fc_eumV, _fc_day_t2, _fc_eumV, xloc=xloc.bar_time,
+                 extend=extend.none, color=fc_ext_mid_col, width=fc_ext_width, style=_fc_ext_ls)
+            array.push(_fc_eum_lns, _n_eum)
+            // Lower ext mid: between Low and ExtBottom
+            _n_elm := line.new(_fc_day_t1, _fc_elmV, _fc_day_t2, _fc_elmV, xloc=xloc.bar_time,
+                 extend=extend.none, color=fc_ext_mid_col, width=fc_ext_width, style=_fc_ext_ls)
+            array.push(_fc_elm_lns, _n_elm)
+        if fc_ext_show_fill
+            _n_bx := box.new(_fc_day_t1, _fc_extT, _fc_day_t2, _fc_extB,
+                 xloc=xloc.bar_time, border_color=na,
+                 bgcolor=color.new(fc_ext_fill_col, fc_ext_fill_trans))
+            array.push(_fc_ex_bxs, _n_bx)
+
+    _fc_h_ln   := _n_h
+    _fc_l_ln   := _n_l
+    _fc_mid_ln := _n_m
+    _fc_o_ln   := _n_o
+    _fc_c_ln   := _n_c
+    _fc_et_ln  := _n_et
+    _fc_eb_ln  := _n_eb
+    _fc_eum_ln := _n_eum
+    _fc_elm_ln := _n_elm
+    _fc_ex_bx  := _n_bx
+
+    while array.size(_fc_h_lns)   > fc_max_sess
+        line.delete(array.shift(_fc_h_lns))
+    while array.size(_fc_l_lns)   > fc_max_sess
+        line.delete(array.shift(_fc_l_lns))
+    while array.size(_fc_mid_lns) > fc_max_sess
+        line.delete(array.shift(_fc_mid_lns))
+    while array.size(_fc_o_lns)   > fc_max_sess
+        line.delete(array.shift(_fc_o_lns))
+    while array.size(_fc_c_lns)   > fc_max_sess
+        line.delete(array.shift(_fc_c_lns))
+    while array.size(_fc_et_lns)  > fc_max_sess
+        line.delete(array.shift(_fc_et_lns))
+    while array.size(_fc_eb_lns)  > fc_max_sess
+        line.delete(array.shift(_fc_eb_lns))
+    while array.size(_fc_eum_lns) > fc_max_sess
+        line.delete(array.shift(_fc_eum_lns))
+    while array.size(_fc_elm_lns) > fc_max_sess
+        line.delete(array.shift(_fc_elm_lns))
+    while array.size(_fc_ex_bxs)  > fc_max_sess
+        box.delete(array.shift(_fc_ex_bxs))
+
+// Keep the active session's right-edge growing with the day
+if fc_enabled and not is_fc_change
+    _fc_active_t2 = nz(time_close('D'), time('D') + timeframe.in_seconds('D') * 1000)
+    if not na(_fc_h_ln) and fc_show_high
+        line.set_x2(_fc_h_ln,   _fc_active_t2)
+    if not na(_fc_l_ln) and fc_show_low
+        line.set_x2(_fc_l_ln,   _fc_active_t2)
+    if not na(_fc_mid_ln) and fc_show_mid
+        line.set_x2(_fc_mid_ln, _fc_active_t2)
+    if not na(_fc_o_ln) and fc_show_open
+        line.set_x2(_fc_o_ln,   _fc_active_t2)
+    if not na(_fc_c_ln) and fc_show_close
+        line.set_x2(_fc_c_ln,   _fc_active_t2)
+    if fc_ext_enabled
+        if not na(_fc_et_ln)
+            line.set_x2(_fc_et_ln,   _fc_active_t2)
+        if not na(_fc_eb_ln)
+            line.set_x2(_fc_eb_ln,   _fc_active_t2)
+        if fc_ext_show_mid
+            if not na(_fc_eum_ln)
+                line.set_x2(_fc_eum_ln,  _fc_active_t2)
+            if not na(_fc_elm_ln)
+                line.set_x2(_fc_elm_ln,  _fc_active_t2)
+        if not na(_fc_ex_bx) and fc_ext_show_fill
+            box.set_right(_fc_ex_bx, _fc_active_t2)
+
+var label fc_h_lbl = na
+var label fc_l_lbl = na
+var label fc_m_lbl = na
+var label fc_o_lbl = na
+var label fc_c_lbl = na
+
+_fc_lbl_target_x = switch fc_label_pos
+    "Top"        => fc_day_start_bar
+    "Top Middle" => math.round(math.avg(fc_day_start_bar, bar_index))
+    "Top Right"  => bar_index
+    "Right"      => bar_index
+    =>              fc_day_start_bar
+
+_fc_lbl_style = switch fc_label_pos
+    "Right" => label.style_label_left
+    =>         label.style_label_down
+
+_fc_h_str = fc_show_price ? "FC H " + str.tostring(FH,   format.mintick) : "FC H"
+_fc_l_str = fc_show_price ? "FC L " + str.tostring(FL,   format.mintick) : "FC L"
+_fc_m_str = fc_show_price ? "FC M " + str.tostring(HLML, format.mintick) : "FC M"
+_fc_o_str = fc_show_price ? "FC O " + str.tostring(OP,   format.mintick) : "FC O"
+_fc_c_str = fc_show_price ? "FC C " + str.tostring(CL,   format.mintick) : "FC C"
+
+if fc_enabled and fc_show_label
+    if fc_show_high
+        if na(fc_h_lbl)
+            fc_h_lbl := label.new(_fc_lbl_target_x, FH, _fc_h_str, color=color.new(color.black, 100), textcolor=fc_high_col, style=_fc_lbl_style, size=_fc_label_sz)
         else
-            hts_box2 := hts_Box(time, open * (1 + hts_zoneDev), time + 3600000, open * (1 - hts_zoneDev), hts_h_width, hts_h_col, hts_h_style)
+            label.set_x(fc_h_lbl, _fc_lbl_target_x)
+            label.set_y(fc_h_lbl, FH)
+            label.set_text(fc_h_lbl, _fc_h_str)
+            label.set_style(fc_h_lbl, _fc_lbl_style)
+            label.set_textcolor(fc_h_lbl, fc_high_col)
+            label.set_size(fc_h_lbl, _fc_label_sz)
+    else
+        label.delete(fc_h_lbl)
+        fc_h_lbl := na
 
-    // 4-Hour Open Line
-    if hts_time_4hour
-        hts_line1 := hts_Line(time, open, 4 * 3600000, hts_h4_col, hts_H4_StyleOption, hts_h4_width)
+    if fc_show_low
+        if na(fc_l_lbl)
+            fc_l_lbl := label.new(_fc_lbl_target_x, FL, _fc_l_str, color=color.new(color.black, 100), textcolor=fc_low_col, style=_fc_lbl_style, size=_fc_label_sz)
+        else
+            label.set_x(fc_l_lbl, _fc_lbl_target_x)
+            label.set_y(fc_l_lbl, FL)
+            label.set_text(fc_l_lbl, _fc_l_str)
+            label.set_style(fc_l_lbl, _fc_lbl_style)
+            label.set_textcolor(fc_l_lbl, fc_low_col)
+            label.set_size(fc_l_lbl, _fc_label_sz)
+    else
+        label.delete(fc_l_lbl)
+        fc_l_lbl := na
 
-    // Timeframe warning error table
-    if (timeframe.in_seconds(timeframe.period) >= 15 * 60)
-        var error_table = table.new(position=position.top_center, columns=1, rows=1, border_width=1, frame_width = 1, frame_color = color.maroon, border_color=color.red)
-        error_text = "Error: Timeframe is above 15 minutes. \n\n The system works in the 1 - 5 min Timeframe"
-        table.cell(error_table, 0, 0, error_text, text_size=size.large, bgcolor=color.red, text_color=color.white)
+    if fc_show_mid
+        if na(fc_m_lbl)
+            fc_m_lbl := label.new(_fc_lbl_target_x, HLML, _fc_m_str, color=color.new(color.black, 100), textcolor=fc_mid_col, style=_fc_lbl_style, size=_fc_label_sz)
+        else
+            label.set_x(fc_m_lbl, _fc_lbl_target_x)
+            label.set_y(fc_m_lbl, HLML)
+            label.set_text(fc_m_lbl, _fc_m_str)
+            label.set_style(fc_m_lbl, _fc_lbl_style)
+            label.set_textcolor(fc_m_lbl, fc_mid_col)
+            label.set_size(fc_m_lbl, _fc_label_sz)
+    else
+        label.delete(fc_m_lbl)
+        fc_m_lbl := na
 
-    // HTF Candles rendering
-    if hts_numb > 0
-        if hts_o != hts_o[1]
-            box.delete(array.shift(hts_candle1.candle))
-            line.delete(array.shift(hts_candle1.wickH))
-            line.delete(array.shift(hts_candle1.wickL))
-            array.shift(hts_candle1.hl)
-            array.shift(hts_candle1.hl)
+    if fc_show_open
+        if na(fc_o_lbl)
+            fc_o_lbl := label.new(_fc_lbl_target_x, OP, _fc_o_str, color=color.new(color.black, 100), textcolor=fc_open_col, style=_fc_lbl_style, size=_fc_label_sz)
+        else
+            label.set_x(fc_o_lbl, _fc_lbl_target_x)
+            label.set_y(fc_o_lbl, OP)
+            label.set_text(fc_o_lbl, _fc_o_str)
+            label.set_style(fc_o_lbl, _fc_lbl_style)
+            label.set_textcolor(fc_o_lbl, fc_open_col)
+            label.set_size(fc_o_lbl, _fc_label_sz)
+    else
+        label.delete(fc_o_lbl)
+        fc_o_lbl := na
 
-            array.push(hts_candle1.candle, box.new(hts_b+hts_numb*4+hts_loc, math.max(hts_o,hts_c), hts_b+hts_numb*4+hts_loc+2, math.min(hts_o,hts_c), na, bgcolor=hts_o>hts_c?hts_dn_col:hts_up_col))
-            array.push(hts_candle1.wickH, line.new(hts_b+hts_numb*4+hts_loc+1, math.max(hts_o,hts_c), hts_b+hts_numb*4+hts_loc+1, hts_h, color=hts_o>hts_c?hts_dn_col:hts_up_col))
-            array.push(hts_candle1.wickL, line.new(hts_b+hts_numb*4+hts_loc+1, math.min(hts_o,hts_c), hts_b+hts_numb*4+hts_loc+1, hts_l, color=hts_o>hts_c?hts_dn_col:hts_up_col))
-            array.push(hts_candle1.hl, hts_h)
-            array.push(hts_candle1.hl, hts_l)
-        else // Relocate
-            d = hts_loc
-            for [i, x] in hts_candle1.candle
-                if i < hts_numb - 1
-                    box.set_left(x, hts_b + d * 2)
-                    box.set_right(x, hts_b + d * 2 + 2)
-                    line.set_x1(array.get(hts_candle1.wickH, i), hts_b + d * 2 + 1)
-                    line.set_x2(array.get(hts_candle1.wickH, i), hts_b + d * 2 + 1)
-                    line.set_x1(array.get(hts_candle1.wickL, i), hts_b + d * 2 + 1)
-                    line.set_x2(array.get(hts_candle1.wickL, i), hts_b + d * 2 + 1)
-                else
-                    box.set_lefttop(x, hts_b + d * 2, math.max(hts_o, hts_c))
-                    box.set_rightbottom(x, hts_b + d * 2 + 2, math.min(hts_o, hts_c))
-                    box.set_bgcolor(x, hts_o > hts_c ? hts_dn_col : hts_up_col)
-                    line.set_xy1(array.get(hts_candle1.wickH, i), hts_b + d * 2 + 1, math.max(hts_o, hts_c))
-                    line.set_xy2(array.get(hts_candle1.wickH, i), hts_b + d * 2 + 1, hts_h)
-                    line.set_color(array.get(hts_candle1.wickH, i), hts_o > hts_c ? hts_dn_wick : hts_up_wick)
-                    line.set_xy1(array.get(hts_candle1.wickL, i), hts_b + d * 2 + 1, math.min(hts_o, hts_c))
-                    line.set_xy2(array.get(hts_candle1.wickL, i), hts_b + d * 2 + 1, hts_l)
-                    line.set_color(array.get(hts_candle1.wickL, i), hts_o > hts_c ? hts_dn_wick : hts_up_wick)
-                    array.set(hts_candle1.hl, hts_numb * 2 - 2, hts_h)
-                    array.set(hts_candle1.hl, hts_numb * 2 - 1, hts_l)
-                d += 2
-
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Horizontal Lines (Ported from SKT Lines)
-// ─────────────────────────────────────────────────────────────────────────────
-
-skt_hl_selectedStyle = skt_hl_style == "Solid" ? line.style_solid : skt_hl_style == "Dashed" ? line.style_dashed : line.style_dotted
-skt_hl_selectedLabelSize = skt_hl_labelSize == "Tiny" ? size.tiny : skt_hl_labelSize == "Small" ? size.small : skt_hl_labelSize == "Normal" ? size.normal : skt_hl_labelSize == "Large" ? size.large : size.huge
-skt_hl_selectedLabelStyle = label.style_none
-skt_hl_selectedLabelTextAlign = skt_hl_labelPos == "Right" ? text.align_left : text.align_right
-
-var line[]  skt_hl_lines         = array.new_line()
-var label[] skt_hl_lbls          = array.new_label()
-var int     skt_hl_last_max      = na
-var float   skt_hl_last_base     = na
-var float   skt_hl_last_inc      = na
-var string  skt_hl_last_lbl_size = na
-var string  skt_hl_last_lbl_pos  = na
-
-skt_hl_basePrice = skt_hl_baseSource == "Custom Price" ? skt_hl_customBase : close
-skt_hl_snappedBase = math.floor(skt_hl_basePrice / skt_hl_increment) * skt_hl_increment
-
-if skt_hl_enabled
-    skt_hl_snappedBase := math.floor(skt_hl_basePrice / skt_hl_increment) * skt_hl_increment
-    need_recreate = na(skt_hl_last_base) or skt_hl_last_base != skt_hl_snappedBase or skt_hl_last_inc != skt_hl_increment or skt_hl_last_max != skt_hl_maxLines or skt_hl_last_lbl_size != skt_hl_labelSize or skt_hl_last_lbl_pos != skt_hl_labelPos
-    if need_recreate
-        // Delete old lines & labels
-        if array.size(skt_hl_lines) > 0
-            for i = 0 to array.size(skt_hl_lines) - 1
-                line.delete(array.get(skt_hl_lines, i))
-            array.clear(skt_hl_lines)
-        if array.size(skt_hl_lbls) > 0
-            for i = 0 to array.size(skt_hl_lbls) - 1
-                label.delete(array.get(skt_hl_lbls, i))
-            array.clear(skt_hl_lbls)
-
-        // Create new lines & labels
-        for i = -skt_hl_maxLines to skt_hl_maxLines
-            y = skt_hl_snappedBase + skt_hl_increment * i
-            l = line.new(x1=bar_index[1], y1=y, x2=bar_index, y2=y, xloc=xloc.bar_index, extend=extend.both, color=skt_hl_color, width=skt_hl_width, style=skt_hl_selectedStyle)
-            lbl = label.new(x=time, y=y, text=str.tostring(y, format.mintick), xloc=xloc.bar_time, yloc=yloc.price, color=color.new(color.black, 100), textcolor=skt_hl_color, style=skt_hl_selectedLabelStyle, size=skt_hl_selectedLabelSize, textalign=skt_hl_selectedLabelTextAlign)
-            array.push(skt_hl_lines, l)
-            array.push(skt_hl_lbls, lbl)
-
-        skt_hl_last_base     := skt_hl_snappedBase
-        skt_hl_last_inc      := skt_hl_increment
-        skt_hl_last_max      := skt_hl_maxLines
-        skt_hl_last_lbl_size := skt_hl_labelSize
-        skt_hl_last_lbl_pos  := skt_hl_labelPos
-
-    // Keep labels pinned to the right edge
-    if array.size(skt_hl_lbls) > 0
-        bar_duration = time - time[1]
-        one_bar_ms = nz(bar_duration, 0) == 0 ? 60000 : bar_duration
-        targetTime = (na(chart.right_visible_bar_time) ? time : chart.right_visible_bar_time) + 2 * one_bar_ms
-        for i = 0 to array.size(skt_hl_lbls) - 1
-            label.set_x(array.get(skt_hl_lbls, i), targetTime)
+    if fc_show_close
+        if na(fc_c_lbl)
+            fc_c_lbl := label.new(_fc_lbl_target_x, CL, _fc_c_str, color=color.new(color.black, 100), textcolor=fc_close_col, style=_fc_lbl_style, size=_fc_label_sz)
+        else
+            label.set_x(fc_c_lbl, _fc_lbl_target_x)
+            label.set_y(fc_c_lbl, CL)
+            label.set_text(fc_c_lbl, _fc_c_str)
+            label.set_style(fc_c_lbl, _fc_lbl_style)
+            label.set_textcolor(fc_c_lbl, fc_close_col)
+            label.set_size(fc_c_lbl, _fc_label_sz)
+    else
+        label.delete(fc_c_lbl)
+        fc_c_lbl := na
 else
-    // Cleanup if disabled
-    if array.size(skt_hl_lines) > 0
-        for i = 0 to array.size(skt_hl_lines) - 1
-            line.delete(array.get(skt_hl_lines, i))
-        array.clear(skt_hl_lines)
-    if array.size(skt_hl_lbls) > 0
-        for i = 0 to array.size(skt_hl_lbls) - 1
-            label.delete(array.get(skt_hl_lbls, i))
-        array.clear(skt_hl_lbls)
-    skt_hl_last_base := na
-    skt_hl_last_inc  := na
-    skt_hl_last_max  := na
-
+    label.delete(fc_h_lbl)
+    label.delete(fc_l_lbl)
+    label.delete(fc_m_lbl)
+    label.delete(fc_o_lbl)
+    label.delete(fc_c_lbl)
+    fc_h_lbl := na
+    fc_l_lbl := na
+    fc_m_lbl := na
+    fc_o_lbl := na
+    fc_c_lbl := na
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Timeline Breaks (Ported from SKT Lines)
+// Timeline Breaks
 // ─────────────────────────────────────────────────────────────────────────────
 
-skt_tb_res = normalize_timeline_tf(skt_tb_tf)
-skt_tb_request_time = request.security(syminfo.tickerid, skt_tb_res, time, barmerge.gaps_off, barmerge.lookahead_on)
-skt_tb_is_break = skt_tb_enabled and ta.change(skt_tb_request_time) != 0
-skt_tb_current_day = math.floor(time / 86400000)
+timeline_tf           = input.string('15m', 'Timeframe', options=['1m', '5m', '15m', '1hr', '1D'], group='Timeline Breaks')
+timeline_days         = input.int(1, 'No. of days', minval=1, maxval=30, group='Timeline Breaks')
+timeline_future_count = input.int(1, 'Future Breaks (Ahead)', minval=1, maxval=10, group='Timeline Breaks', tooltip='Number of upcoming timeline breaks to show in advance before candles form')
+timeline_color        = input.color(color.new(color.gray, 80), 'Line Color', group='Timeline Breaks')
+timeline_line_width   = input.int(1, 'Line Width', minval=1, maxval=4, group='Timeline Breaks')
+timeline_style_input  = input.string('Dotted', 'Line Style', options=['Solid', 'Dashed', 'Dotted'], group='Timeline Breaks')
+timeline_style        = timeline_style_input == 'Solid' ? line.style_solid : timeline_style_input == 'Dashed' ? line.style_dashed : line.style_dotted
 
-var line[] skt_tb_lines     = array.new_line()
-var int[]  skt_tb_line_days = array.new_int()
-skt_tb_max_lines = 250
+timeline_res = normalize_timeline_tf(timeline_tf)
+request_time = request.security(syminfo.tickerid, timeline_res, time, barmerge.gaps_off, barmerge.lookahead_on)
+is_timeline_break = show_timeline_breaks and ta.change(request_time) != 0
+current_day = math.floor(time / 86400000)
 
-if skt_tb_is_break
-    range_low = nz(ta.lowest(low, 500), low)
+var line[] timeline_lines        = array.new_line()
+var int[]  timeline_line_days    = array.new_int()
+var line[] timeline_future_lines = array.new_line()
+max_timeline_lines = 250
+
+tf_in_ms = nz(timeframe.in_seconds(timeline_res), 900) * 1000
+
+if is_timeline_break
+    range_low  = nz(ta.lowest(low, 500), low)
     range_high = nz(ta.highest(high, 500), high)
     diff = range_high - range_low
     diff := diff == 0 ? range_high * 0.1 : diff
     y1 = range_low - diff * 10
     y2 = range_high + diff * 10
-    new_line = line.new(skt_tb_request_time, y1, skt_tb_request_time, y2, xloc=xloc.bar_time, extend=extend.both, color=skt_tb_color, style=line.style_dotted, width=skt_tb_line_width)
-    array.push(skt_tb_lines, new_line)
-    array.push(skt_tb_line_days, skt_tb_current_day)
+    new_line = line.new(request_time, y1, request_time, y2, xloc=xloc.bar_time, extend=extend.both, color=timeline_color, style=timeline_style, width=timeline_line_width)
+    array.push(timeline_lines, new_line)
+    array.push(timeline_line_days, current_day)
 
-    while array.size(skt_tb_lines) > 0 and array.get(skt_tb_line_days, 0) < skt_tb_current_day - skt_tb_days + 1
-        old_line = array.shift(skt_tb_lines)
+    while array.size(timeline_lines) > 0 and array.get(timeline_line_days, 0) < current_day - timeline_days + 1
+        old_line = array.shift(timeline_lines)
         line.delete(old_line)
-        array.shift(skt_tb_line_days)
+        array.shift(timeline_line_days)
 
-    while array.size(skt_tb_lines) > skt_tb_max_lines
-        old_line = array.shift(skt_tb_lines)
+    while array.size(timeline_lines) > max_timeline_lines
+        old_line = array.shift(timeline_lines)
         line.delete(old_line)
-        array.shift(skt_tb_line_days)
+        array.shift(timeline_line_days)
+
+// Draw upcoming / future timeline breaks ahead of time before candles form
+if barstate.islast
+    // Clear old future lines
+    if array.size(timeline_future_lines) > 0
+        for i = 0 to array.size(timeline_future_lines) - 1
+            line.delete(array.get(timeline_future_lines, i))
+        array.clear(timeline_future_lines)
+
+    if show_timeline_breaks and timeline_future_count > 0 and not na(request_time)
+        range_low  = nz(ta.lowest(low, 500), low)
+        range_high = nz(ta.highest(high, 500), high)
+        diff = range_high - range_low
+        diff := diff == 0 ? range_high * 0.1 : diff
+        y1 = range_low - diff * 10
+        y2 = range_high + diff * 10
+        for i = 1 to timeline_future_count
+            fut_time = request_time + i * tf_in_ms
+            fut_line = line.new(fut_time, y1, fut_time, y2, xloc=xloc.bar_time, extend=extend.both, color=timeline_color, style=timeline_style, width=timeline_line_width)
+            array.push(timeline_future_lines, fut_line)
+
+if not show_timeline_breaks
+    if array.size(timeline_lines) > 0
+        for i = 0 to array.size(timeline_lines) - 1
+            line.delete(array.get(timeline_lines, i))
+        array.clear(timeline_lines)
+        array.clear(timeline_line_days)
+    if array.size(timeline_future_lines) > 0
+        for i = 0 to array.size(timeline_future_lines) - 1
+            line.delete(array.get(timeline_future_lines, i))
+        array.clear(timeline_future_lines)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// HTF Candles (Beside Chart / Margin)
+// ─────────────────────────────────────────────────────────────────────────────
+
+htf_c_tf          = input.timeframe("60", "Timeframe", group="HTF Candles", tooltip="Higher timeframe for the candles (e.g. 60 for 1H, 240 for 4H, D for 1 Day)")
+htf_c_count       = input.int(2, "Candles Count", minval=1, maxval=5, group="HTF Candles", tooltip="Number of HTF candles to render side-by-side (1 = Current only, 2 = Current + 1 Previous, etc.)")
+htf_c_offset      = input.int(6, "Offset from Last Bar", minval=1, maxval=100, group="HTF Candles", tooltip="Gap between the current chart candle and the first HTF candle")
+htf_c_width       = input.int(3, "Candle Width", minval=1, maxval=10, group="HTF Candles", tooltip="Width of each candle body in chart bars")
+htf_c_spacing     = input.int(2, "Candle Spacing", minval=0, maxval=10, group="HTF Candles", tooltip="Space between adjacent HTF candles in chart bars")
+
+htf_c_up_col      = input.color(color.rgb(0, 200, 100), "Bullish Body", group="HTF Candles", inline="htf_c_body")
+htf_c_dn_col      = input.color(color.rgb(255, 70, 70), "Bearish Body", group="HTF Candles", inline="htf_c_body")
+htf_c_wick_up     = input.color(color.rgb(0, 200, 100), "Bull Wick",    group="HTF Candles", inline="htf_c_wick")
+htf_c_wick_dn     = input.color(color.rgb(255, 70, 70), "Bear Wick",    group="HTF Candles", inline="htf_c_wick")
+htf_c_wick_width  = input.int(2, "Wick Width", minval=1, maxval=5,      group="HTF Candles", inline="htf_c_wick")
+htf_c_fill_trans  = input.int(20, "Body Fill Transparency", minval=0, maxval=100, group="HTF Candles")
+htf_c_border      = input.bool(true, "Show Body Border",                 group="HTF Candles")
+
+htf_c_show_labels = input.bool(true, "Show Title & Labels",             group="HTF Candles", inline="htf_c_lbl")
+htf_c_lbl_size    = input.string("Small", "Label Size", options=["Tiny","Small","Normal","Large"], group="HTF Candles", inline="htf_c_lbl")
+htf_c_show_ohlc   = input.bool(true, "Show OHLC Prices",                group="HTF Candles", inline="htf_c_info")
+htf_c_show_pts    = input.bool(true, "Show Range (pts)",                group="HTF Candles", inline="htf_c_info")
+
+_htf_norm_tf = normalize_timeframe(str.tostring(htf_c_tf))
+
+[htf_o0, htf_h0, htf_l0, htf_c0,
+ htf_o1, htf_h1, htf_l1, htf_c1,
+ htf_o2, htf_h2, htf_l2, htf_c2,
+ htf_o3, htf_h3, htf_l3, htf_c3,
+ htf_o4, htf_h4, htf_l4, htf_c4] = request.security(
+     syminfo.tickerid, _htf_norm_tf,
+     [open, high, low, close,
+      open[1], high[1], low[1], close[1],
+      open[2], high[2], low[2], close[2],
+      open[3], high[3], low[3], close[3],
+      open[4], high[4], low[4], close[4]],
+     barmerge.gaps_off, barmerge.lookahead_on)
+
+var box[]   htf_candle_boxes  = array.new_box()
+var line[]  htf_candle_lines  = array.new_line()
+var label[] htf_candle_labels = array.new_label()
+
+_htf_c_lbl_sz = to_label_size(htf_c_lbl_size)
+
+_htf_tf_name = switch htf_c_tf
+    "1"   => "1m"
+    "3"   => "3m"
+    "5"   => "5m"
+    "15"  => "15m"
+    "30"  => "30m"
+    "45"  => "45m"
+    "60"  => "1H"
+    "120" => "2H"
+    "180" => "3H"
+    "240" => "4H"
+    "D"   => "1D"
+    "W"   => "1W"
+    "M"   => "1M"
+    =>       str.tostring(htf_c_tf)
+
+if barstate.islast
+    // Clear previously drawn HTF candles
+    if array.size(htf_candle_boxes) > 0
+        for i = 0 to array.size(htf_candle_boxes) - 1
+            box.delete(array.get(htf_candle_boxes, i))
+        array.clear(htf_candle_boxes)
+
+    if array.size(htf_candle_lines) > 0
+        for i = 0 to array.size(htf_candle_lines) - 1
+            line.delete(array.get(htf_candle_lines, i))
+        array.clear(htf_candle_lines)
+
+    if array.size(htf_candle_labels) > 0
+        for i = 0 to array.size(htf_candle_labels) - 1
+            label.delete(array.get(htf_candle_labels, i))
+        array.clear(htf_candle_labels)
+
+    if htf_c_enabled and not na(htf_o0) and not na(htf_h0)
+        // Loop from oldest selected candle (htf_c_count - 1) to newest (0)
+        float[] _htf_opens  = array.from(htf_o0, htf_o1, htf_o2, htf_o3, htf_o4)
+        float[] _htf_highs  = array.from(htf_h0, htf_h1, htf_h2, htf_h3, htf_h4)
+        float[] _htf_lows   = array.from(htf_l0, htf_l1, htf_l2, htf_l3, htf_l4)
+        float[] _htf_closes = array.from(htf_c0, htf_c1, htf_c2, htf_c3, htf_c4)
+
+        for i = htf_c_count - 1 to 0
+            float _c_open  = array.get(_htf_opens,  i)
+            float _c_high  = array.get(_htf_highs,  i)
+            float _c_low   = array.get(_htf_lows,   i)
+            float _c_close = array.get(_htf_closes, i)
+
+            if not na(_c_open) and not na(_c_high) and not na(_c_low) and not na(_c_close)
+                int _k = (htf_c_count - 1) - i
+                int _left_x  = bar_index + htf_c_offset + _k * (htf_c_width + htf_c_spacing)
+                int _right_x = _left_x + htf_c_width
+                int _mid_x   = math.round((_left_x + _right_x) / 2)
+
+                bool _is_bull = _c_close >= _c_open
+                color _body_base_col = _is_bull ? htf_c_up_col : htf_c_dn_col
+                color _wick_col      = _is_bull ? htf_c_wick_up : htf_c_wick_dn
+                color _body_fill_col = color.new(_body_base_col, htf_c_fill_trans)
+                color _border_col    = htf_c_border ? _body_base_col : na
+
+                float _body_top = math.max(_c_open, _c_close)
+                float _body_bot = math.min(_c_open, _c_close)
+
+                // Upper wick
+                if _c_high > _body_top
+                    line _up_wick = line.new(_mid_x, _c_high, _mid_x, _body_top, xloc=xloc.bar_index, color=_wick_col, width=htf_c_wick_width)
+                    array.push(htf_candle_lines, _up_wick)
+
+                // Lower wick
+                if _c_low < _body_bot
+                    line _dn_wick = line.new(_mid_x, _body_bot, _mid_x, _c_low, xloc=xloc.bar_index, color=_wick_col, width=htf_c_wick_width)
+                    array.push(htf_candle_lines, _dn_wick)
+
+                // Candle body
+                // Handle doji (flat body) so it renders cleanly
+                float _rendered_top = _body_top == _body_bot ? _body_top + (syminfo.mintick * 0.5) : _body_top
+                box _candle_box = box.new(_left_x, _rendered_top, _right_x, _body_bot, xloc=xloc.bar_index, border_color=_border_col, bgcolor=_body_fill_col, border_width=1)
+                array.push(htf_candle_boxes, _candle_box)
+
+                if htf_c_show_labels
+                    // Title label above High
+                    string _tag = i == 0 ? "LIVE" : "-" + str.tostring(i)
+                    string _title_txt = _htf_tf_name + " [" + _tag + "]"
+                    if htf_c_show_pts
+                        float _range_pts = _c_high - _c_low
+                        _title_txt += "\n" + str.tostring(_range_pts, format.mintick) + " pts"
+
+                    label _top_lbl = label.new(_mid_x, _c_high, _title_txt, xloc=xloc.bar_index, color=color.new(color.black, 100), textcolor=_body_base_col, style=label.style_label_down, size=_htf_c_lbl_sz)
+                    array.push(htf_candle_labels, _top_lbl)
+
+                    if htf_c_show_ohlc
+                        string _ohlc_str = "H: " + str.tostring(_c_high, format.mintick) + "\nC: " + str.tostring(_c_close, format.mintick) + "\nO: " + str.tostring(_c_open, format.mintick) + "\nL: " + str.tostring(_c_low, format.mintick)
+                        label _bot_lbl = label.new(_mid_x, _c_low, _ohlc_str, xloc=xloc.bar_index, color=color.new(color.black, 100), textcolor=color.rgb(180, 180, 180), style=label.style_label_up, size=_htf_c_lbl_sz)
+                        array.push(htf_candle_labels, _bot_lbl)
+
+if not htf_c_enabled
+    if array.size(htf_candle_boxes) > 0
+        for i = 0 to array.size(htf_candle_boxes) - 1
+            box.delete(array.get(htf_candle_boxes, i))
+        array.clear(htf_candle_boxes)
+    if array.size(htf_candle_lines) > 0
+        for i = 0 to array.size(htf_candle_lines) - 1
+            line.delete(array.get(htf_candle_lines, i))
+        array.clear(htf_candle_lines)
+    if array.size(htf_candle_labels) > 0
+        for i = 0 to array.size(htf_candle_labels) - 1
+            label.delete(array.get(htf_candle_labels, i))
+        array.clear(htf_candle_labels)
+
+
+
+
