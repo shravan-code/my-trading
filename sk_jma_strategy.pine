@@ -1,0 +1,547 @@
+//@version=6
+// max_lines_count and max_boxes_count raised to support signal candle markers
+// strategy() declaration keeps overlay=true
+// ─────────────────────────────────────────────────────────────────────────────
+// SK JMA Strategy — Based on SK Mark indicator (Jurik Trend Change)
+// Author  : Shravan Kumar
+// Logic   : Uses JTC 2 (1H HTF) signals ONLY from SK Mark indicator.
+//           BUY  at the OPEN of the candle AFTER a bullish JTC 2 flip
+//           SELL at the OPEN of the candle AFTER a bearish JTC 2 flip
+// Settings: JTC2: 1H TF, Close, L=21, Ph=50, Pw=8 (matches screenshot)
+// ─────────────────────────────────────────────────────────────────────────────
+strategy(
+     title           = "SK JMA Strategy",
+     shorttitle      = "SK JMA Strat",
+     overlay         = true,
+     pyramiding      = 0,
+     initial_capital = 10000,
+     default_qty_type  = strategy.percent_of_equity,
+     default_qty_value = 100,
+     commission_type   = strategy.commission.percent,
+     commission_value  = 0.05,
+     calc_on_order_fills    = false,
+     process_orders_on_close = false,
+     max_lines_count  = 500,
+     max_boxes_count  = 500,
+     max_labels_count = 500)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Inputs
+// ─────────────────────────────────────────────────────────────────────────────
+
+grp2 = "JTC 2 — Higher Timeframe (Signal Source)"
+jtc2_timeframe = input.timeframe("60", "Timeframe", group=grp2)
+jtc2_src_type  = input.string("Close", "Source Type", options=["Close","Open","High","Low","HL2","HLC3","OHLC4"], group=grp2)
+jtc2_len       = input.int(21, "Length",  minval=1,              group=grp2)
+jtc2_phase     = input.int(50, "Phase",   minval=-100, maxval=100, group=grp2)
+jtc2_power     = input.int(8,  "Power",   minval=1,    maxval=10, group=grp2)
+jtc2_min_slope = input.float(0.0, "Min Slope Filter", minval=0.0, step=0.01, group=grp2)
+
+grp_chart_jma = "Chart JMA"
+show_chart_jma   = input.bool(true,  "Show Chart-TF JMA",  group=grp_chart_jma)
+chart_jma_src_type = input.string("Close", "Source", options=["Close","Open","High","Low","HL2","HLC3","OHLC4"], group=grp_chart_jma)
+chart_jma_len    = input.int(21, "Length", minval=1,              group=grp_chart_jma)
+chart_jma_phase  = input.int(50, "Phase",  minval=-100, maxval=100, group=grp_chart_jma)
+chart_jma_power  = input.int(8,  "Power",  minval=1, maxval=10,   group=grp_chart_jma)
+chart_jma_width  = input.int(2,  "Width",  minval=1, maxval=5,    group=grp_chart_jma)
+chart_jma_bull_col = input.color(color.rgb(0, 200, 255),   "Bull Color", group=grp_chart_jma)
+chart_jma_bear_col = input.color(color.rgb(255, 165, 0),   "Bear Color", group=grp_chart_jma)
+
+grp_mark = "Signal Candle Marks"
+show_mark_hl        = input.bool(true,  "Show High/Low Lines",           group=grp_mark)
+show_mark_mid       = input.bool(true,  "Show Mid Line",                  group=grp_mark)
+show_mark_fill      = input.bool(true,  "Show Fill Zone",                 group=grp_mark)
+mark_fill_trans     = input.int(88,    "Fill Transparency",              minval=0, maxval=100, group=grp_mark)
+mark_line_width     = input.int(1,     "Line Width",                     minval=1, maxval=5,   group=grp_mark)
+mark_line_style_str = input.string("Solid", "Line Style", options=["Solid","Dashed","Dotted"], group=grp_mark)
+show_mark_labels    = input.bool(true, "Show High/Low Price Labels",     group=grp_mark)
+show_pts_labels     = input.bool(true, "Show Points Labels (+/- pts)",   group=grp_mark)
+pts_lbl_pos         = input.string("Right (Real-Time End)", "Points Label Position", options=["Right (Real-Time End)", "Center", "Signal Candle"], group=grp_mark, tooltip="Where points label sits. 'Right (Real-Time End)' follows the live candle at the line tip in real time.")
+pts_calc_mode       = input.string("Directional (Up +, Down -)", "Points Mode", options=["Directional (Up +, Down -)", "Trade P&L"], group=grp_mark, tooltip="Directional (Up +, Down -): Market move (Close - Entry: + Green for up, - Red for downward bearish moves). Trade P&L: Buy is Close - Entry, Sell is Entry - Close.")
+pts_ref_source      = input.string("Signal Close / Next Open", "Points Reference Price", options=["Signal Close / Next Open", "Signal Candle High/Low"], group=grp_mark, tooltip="Price from which points are measured. 'Signal Close / Next Open' matches strategy trade entries.")
+show_pts_unit       = input.bool(false, "Show 'pts' Unit Suffix",         group=grp_mark)
+pts_decimals        = input.int(-1, "Points Decimals (-1 for Auto)",      minval=-1, maxval=8, group=grp_mark, tooltip="-1 uses chart mintick precision. 0 rounds to whole integers like +25 or -25. 1 or 2 sets fixed decimal places.")
+pts_lbl_style       = input.string("Colored Text / Dark Background", "Points Label Style", options=["Colored Text / Dark Background", "Solid Badge (Green/Red)", "Transparent Background"], group=grp_mark)
+pts_lbl_size_str    = input.string("Small", "Points Label Size",          options=["Tiny", "Small", "Normal", "Large"], group=grp_mark)
+pts_offset_mult     = input.float(0.10, "Points Label Offset (ATR Mult)", minval=0.0, step=0.02, group=grp_mark, tooltip="Vertical distance of label from the buy/sell line, based on ATR. Lower values keep labels closer to the lines.")
+mark_max_signals    = input.int(50,   "Max Signals",                    minval=5, maxval=200, group=grp_mark)
+
+grp_tbl = "Points Summary Table"
+show_pts_table    = input.bool(true, "Show Points Table", group=grp_tbl)
+pts_session_scope = input.string("Current Day / Session", "Table Points Scope", options=["Current Day / Session", "Full Chart History"], group=grp_tbl, tooltip="Select 'Current Day / Session' to reset points daily so the table displays today's session points only.")
+tbl_pos_str       = input.string("Top Right", "Table Position", options=["Top Right", "Top Left", "Bottom Right", "Bottom Left", "Middle Right"], group=grp_tbl)
+tbl_size_str      = input.string("Small", "Table Size", options=["Tiny", "Small", "Normal", "Large"], group=grp_tbl)
+
+grp_risk = "Risk Management"
+use_sl         = input.bool(false,  "Use Stop Loss",   group=grp_risk)
+sl_pct         = input.float(2.0,   "Stop Loss %",     minval=0.01, step=0.1, group=grp_risk)
+use_tp         = input.bool(false,  "Use Take Profit", group=grp_risk)
+tp_pct         = input.float(4.0,   "Take Profit %",   minval=0.01, step=0.1, group=grp_risk)
+trade_direction = input.string("Both", "Trade Direction", options=["Long Only","Short Only","Both"], group=grp_risk)
+
+grp_date = "Date Filter"
+use_date_filter = input.bool(false, "Enable Date Filter", group=grp_date)
+start_date      = input.time(timestamp("2020-01-01"), "Start Date", group=grp_date)
+end_date        = input.time(timestamp("2025-12-31"), "End Date",   group=grp_date)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Helper Functions
+// ─────────────────────────────────────────────────────────────────────────────
+
+normalize_timeframe(tf) =>
+    _t = str.lower(tf)
+    _t == "1h" ? "60" : _t == "2h" ? "120" : _t == "3h" ? "180" :
+     _t == "4h" ? "240" : _t == "1d" ? "D" : _t == "1w" ? "W" : tf
+
+get_src(src_type) =>
+    switch src_type
+        "Open"  => open
+        "High"  => high
+        "Low"   => low
+        "HL2"   => hl2
+        "HLC3"  => hlc3
+        "OHLC4" => ohlc4
+        =>         close
+
+jma_calc(src, length, phase, power) =>
+    _pr    = phase < -100 ? 0.5 : phase > 100 ? 2.5 : phase / 100 + 1.5
+    _beta  = 0.45 * (length - 1) / (0.45 * (length - 1) + 2)
+    _alpha = math.pow(_beta, power)
+    _jma   = 0.0
+    _e0    = 0.0
+    _e1    = 0.0
+    _e2    = 0.0
+    _e0   := (1 - _alpha) * src + _alpha * nz(_e0[1])
+    _e1   := (src - _e0) * (1 - _beta) + _beta * nz(_e1[1])
+    _e2   := (_e0 + _pr * _e1 - nz(_jma[1])) * math.pow(1 - _alpha, 2) + math.pow(_alpha, 2) * nz(_e2[1])
+    _jma  := _e2 + nz(_jma[1])
+    _jma
+
+_format_pts(float val, int decimals) =>
+    if decimals == 0
+        str.tostring(math.round(val))
+    else if decimals > 0
+        str.tostring(val, "#." + str.repeat("#", decimals))
+    else
+        str.tostring(val, format.mintick)
+
+_get_label_size(string s) =>
+    switch s
+        "Tiny"   => size.tiny
+        "Small"  => size.small
+        "Normal" => size.normal
+        "Large"  => size.large
+        =>          size.small
+
+_get_table_pos(string p) =>
+    switch p
+        "Top Left"      => position.top_left
+        "Bottom Right"  => position.bottom_right
+        "Bottom Left"   => position.bottom_left
+        "Middle Right"  => position.middle_right
+        =>                 position.top_right
+
+_get_tbl_text_size(string s) =>
+    switch s
+        "Tiny"   => size.tiny
+        "Small"  => size.small
+        "Normal" => size.normal
+        "Large"  => size.large
+        =>          size.small
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// JTC 2 — Higher Timeframe
+// ─────────────────────────────────────────────────────────────────────────────
+
+jtc2_tf_norm  = normalize_timeframe(jtc2_timeframe)
+jtc2_src_ctx  = get_src(jtc2_src_type)
+
+jtc2_jma_expr     = jma_calc(jtc2_src_ctx, jtc2_len, jtc2_phase, jtc2_power)
+jtc2_diff_expr    = jtc2_jma_expr - nz(jtc2_jma_expr[1])
+jtc2_trend_expr   = ta.valuewhen(math.abs(jtc2_diff_expr) > jtc2_min_slope, jtc2_diff_expr, 0) > 0 ? 1 : -1
+jtc2_flip_up_expr = jtc2_trend_expr == 1  and nz(jtc2_trend_expr[1]) == -1
+jtc2_flip_dn_expr = jtc2_trend_expr == -1 and nz(jtc2_trend_expr[1]) == 1
+
+[jtc2_htf_flip_up, jtc2_htf_flip_dn, jtc2_htf_trend] = request.security(
+     syminfo.tickerid, jtc2_tf_norm,
+     [jtc2_flip_up_expr, jtc2_flip_dn_expr, jtc2_trend_expr],
+     barmerge.gaps_off, barmerge.lookahead_on)
+
+var int jtc2_last_trend = 0
+if ta.change(time(jtc2_tf_norm)) != 0
+    jtc2_last_trend := jtc2_htf_trend
+
+jtc2_is_newbar = ta.change(time(jtc2_tf_norm)) != 0
+jtc2_flip_up   = jtc2_htf_flip_up and jtc2_is_newbar
+jtc2_flip_dn   = jtc2_htf_flip_dn and jtc2_is_newbar
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Signal Logic — JTC 2 only
+// ─────────────────────────────────────────────────────────────────────────────
+
+buy_signal  = jtc2_flip_up
+sell_signal = jtc2_flip_dn
+
+in_date_range = not use_date_filter or (time >= start_date and time <= end_date)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Strategy Orders (execute at NEXT bar OPEN)
+// ─────────────────────────────────────────────────────────────────────────────
+
+can_long  = trade_direction == "Long Only"  or trade_direction == "Both"
+can_short = trade_direction == "Short Only" or trade_direction == "Both"
+
+if in_date_range
+    if buy_signal and can_long
+        if strategy.position_size < 0
+            strategy.close("Short", comment="Close Short")
+        if strategy.position_size <= 0
+            strategy.entry("Long", strategy.long, comment="BUY")
+            if use_sl or use_tp
+                strategy.exit("Long Exit", from_entry="Long",
+                               loss   = use_sl ? math.round(strategy.position_avg_price * sl_pct / 100 / syminfo.mintick) : na,
+                               profit = use_tp ? math.round(strategy.position_avg_price * tp_pct / 100 / syminfo.mintick) : na)
+
+    if sell_signal and can_short
+        if strategy.position_size > 0
+            strategy.close("Long", comment="Close Long")
+        if strategy.position_size >= 0
+            strategy.entry("Short", strategy.short, comment="SELL")
+            if use_sl or use_tp
+                strategy.exit("Short Exit", from_entry="Short",
+                               loss   = use_sl ? math.round(strategy.position_avg_price * sl_pct / 100 / syminfo.mintick) : na,
+                               profit = use_tp ? math.round(strategy.position_avg_price * tp_pct / 100 / syminfo.mintick) : na)
+
+    if sell_signal and trade_direction == "Long Only" and strategy.position_size > 0
+        strategy.close("Long", comment="Exit Long")
+
+    if buy_signal and trade_direction == "Short Only" and strategy.position_size < 0
+        strategy.close("Short", comment="Exit Short")
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Visuals
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Helper: line style converter
+_mark_ls(s) =>
+    s == "Dotted" ? line.style_dotted : s == "Dashed" ? line.style_dashed : line.style_solid
+
+// Dynamic label offset scaled by ATR (keeps labels right near the lines across Stocks, Indices, Options & Crypto)
+_mark_atr = ta.atr(14)
+_dynamic_label_offset = math.max(syminfo.mintick * 1.5, nz(_mark_atr, syminfo.mintick * 1.5) * pts_offset_mult)
+
+// ── JTC 2 HTF JMA line (coloured by HTF trend direction) ──────────────────
+jtc2_jma_color = jtc2_last_trend >= 0 ? color.rgb(0, 255, 8) : color.rgb(255, 0, 0)
+plot(jtc2_jma_expr, title="JMA (JTC 2 HTF)", color=jtc2_jma_color, linewidth=3)
+
+// ── Current chart-TF JMA ──────────────────────────────────────────────────
+chart_jma_src  = get_src(chart_jma_src_type)
+chart_jma_val  = jma_calc(chart_jma_src, chart_jma_len, chart_jma_phase, chart_jma_power)
+chart_jma_diff = chart_jma_val - nz(chart_jma_val[1])
+chart_jma_trend = ta.valuewhen(math.abs(chart_jma_diff) > 0.0, chart_jma_diff, 0) > 0 ? 1 : -1
+chart_jma_col  = chart_jma_trend >= 0 ? chart_jma_bull_col : chart_jma_bear_col
+plot(show_chart_jma ? chart_jma_val : na, title="JMA (Chart TF)", color=chart_jma_col, linewidth=chart_jma_width)
+
+// ── Buy / Sell signal shapes ──────────────────────────────────────────────
+plotshape(buy_signal,  title="Buy Signal",  style=shape.triangleup,
+          location=location.belowbar, color=color.rgb(0, 255, 8, 20),
+          size=size.small, text="BUY")
+plotshape(sell_signal, title="Sell Signal", style=shape.triangledown,
+          location=location.abovebar, color=color.rgb(255, 0, 0, 20),
+          size=size.small, text="SELL")
+
+bgcolor(jtc2_last_trend >= 0 ? color.new(color.green, 92) :
+                               color.new(color.red,   92),
+        title="JTC 2 Trend Background")
+
+// ── Signal Candle High / Low Marks ───────────────────────────────────────
+// Draws high/low/mid lines + fill box on the candle that fired the signal,
+// identical in style to the JTC candle marks in sk_jma.pine.
+
+var line[]  _mark_high_lines = array.new_line()
+var line[]  _mark_low_lines  = array.new_line()
+var line[]  _mark_mid_lines  = array.new_line()
+var box[]   _mark_boxes      = array.new_box()
+var label[] _mark_labels     = array.new_label()
+var label[] _mark_pts_labels = array.new_label()
+
+var line  _mark_prev_high_line = na
+var line  _mark_prev_low_line  = na
+var line  _mark_prev_mid_line  = na
+var box   _mark_prev_box       = na
+
+// Real-time points tracking between signals
+var label _active_pts_lbl       = na
+var int   _active_pts_sig_type  = 0     // 1 = BUY, -1 = SELL
+var int   _active_pts_start_bar = na
+var float _active_pts_entry_ref = na
+var float _active_pts_line_y    = na
+
+// Bullish & Bearish points accumulators (declared before session reset)
+var float total_bull_pts    = 0.0
+var float total_bear_pts    = 0.0
+var int   total_bull_trades = 0
+var int   total_bear_trades = 0
+
+// Session detection for intraday / daily points reset
+bool is_new_session = ta.change(time("D")) != 0 or ta.change(dayofmonth) != 0
+var int   session_start_bar  = na
+var float session_start_open = na
+
+if is_new_session
+    session_start_bar  := bar_index
+    session_start_open := open
+    if pts_session_scope == "Current Day / Session"
+        total_bull_pts    := 0.0
+        total_bear_pts    := 0.0
+        total_bull_trades := 0
+        total_bear_trades := 0
+
+if buy_signal or sell_signal
+    _sig_high = high
+    _sig_low  = low
+    _sig_mid  = math.avg(_sig_high, _sig_low)
+    _sig_col  = buy_signal ? color.rgb(0, 255, 8) : color.rgb(255, 0, 0)
+    _sig_fill = color.new(_sig_col, mark_fill_trans)
+    _sig_ls   = _mark_ls(mark_line_style_str)
+    _sig_pts  = math.abs(_sig_high - _sig_low)
+
+    // Close out the previous signal's extend
+    if not na(_mark_prev_high_line)
+        line.set_x2(_mark_prev_high_line, bar_index)
+        line.set_extend(_mark_prev_high_line, extend.none)
+    if not na(_mark_prev_low_line)
+        line.set_x2(_mark_prev_low_line, bar_index)
+        line.set_extend(_mark_prev_low_line, extend.none)
+    if not na(_mark_prev_mid_line)
+        line.set_x2(_mark_prev_mid_line, bar_index)
+        line.set_extend(_mark_prev_mid_line, extend.none)
+    if not na(_mark_prev_box)
+        box.set_right(_mark_prev_box, bar_index)
+
+    // Finalize the previous signal's real-time points label
+    if not na(_active_pts_lbl)
+        float _exit_price = pts_ref_source == "Signal Candle High/Low" ? (_active_pts_sig_type == 1 ? _sig_low : _sig_high) : close
+        float _final_diff = _exit_price - _active_pts_entry_ref
+        if pts_calc_mode == "Trade P&L"
+            _final_diff := _active_pts_sig_type == 1 ? (_exit_price - _active_pts_entry_ref) : (_active_pts_entry_ref - _exit_price)
+
+        if _active_pts_sig_type == 1
+            total_bull_pts    += _final_diff
+            total_bull_trades += 1
+        else if _active_pts_sig_type == -1
+            total_bear_pts    += _final_diff
+            total_bear_trades += 1
+
+        string _final_sign = _final_diff > 0 ? "+" : ""
+        string _final_txt  = _final_sign + _format_pts(_final_diff, pts_decimals) + (show_pts_unit ? " pts" : "")
+        color  _final_col  = _final_diff >= 0 ? color.rgb(0, 255, 8) : color.rgb(255, 80, 80)
+
+        label.set_text(_active_pts_lbl, _final_txt)
+        if pts_lbl_style == "Colored Text / Dark Background"
+            label.set_textcolor(_active_pts_lbl, _final_col)
+            label.set_color(_active_pts_lbl, color.new(color.black, 20))
+        else if pts_lbl_style == "Solid Badge (Green/Red)"
+            label.set_color(_active_pts_lbl, _final_diff >= 0 ? color.rgb(0, 160, 40) : color.rgb(200, 40, 40))
+            label.set_textcolor(_active_pts_lbl, color.white)
+        else
+            label.set_textcolor(_active_pts_lbl, _final_col)
+            label.set_color(_active_pts_lbl, color.new(color.black, 100))
+
+        if pts_lbl_pos == "Right (Real-Time End)"
+            label.set_x(_active_pts_lbl, bar_index)
+        else if pts_lbl_pos == "Center" and not na(_active_pts_start_bar)
+            label.set_x(_active_pts_lbl, math.round(math.avg(_active_pts_start_bar, bar_index)))
+
+        array.push(_mark_pts_labels, _active_pts_lbl)
+        while array.size(_mark_pts_labels) > mark_max_signals
+            label.delete(array.shift(_mark_pts_labels))
+
+        _active_pts_lbl := na
+
+    line _new_high_line = na
+    line _new_low_line  = na
+    line _new_mid_line  = na
+    box  _new_box       = na
+
+    if show_mark_hl
+        _new_high_line := line.new(bar_index, _sig_high, bar_index + 1, _sig_high,
+             xloc=xloc.bar_index, extend=extend.right,
+             color=_sig_col, width=mark_line_width, style=_sig_ls)
+        _new_low_line  := line.new(bar_index, _sig_low,  bar_index + 1, _sig_low,
+             xloc=xloc.bar_index, extend=extend.right,
+             color=_sig_col, width=mark_line_width, style=_sig_ls)
+
+    if show_mark_mid
+        _new_mid_line := line.new(bar_index, _sig_mid, bar_index + 1, _sig_mid,
+             xloc=xloc.bar_index, extend=extend.right,
+             color=_sig_col, width=mark_line_width, style=line.style_dashed)
+
+    if show_mark_fill
+        _new_box := box.new(bar_index, _sig_high, bar_index + 1, _sig_low,
+             border_color=na, bgcolor=_sig_fill)
+
+    if not na(_new_high_line)
+        array.push(_mark_high_lines, _new_high_line)
+    if not na(_new_low_line)
+        array.push(_mark_low_lines,  _new_low_line)
+    if not na(_new_mid_line)
+        array.push(_mark_mid_lines,  _new_mid_line)
+    if not na(_new_box)
+        array.push(_mark_boxes, _new_box)
+
+    // Trim to max_signals
+    while array.size(_mark_high_lines) > mark_max_signals
+        line.delete(array.shift(_mark_high_lines))
+    while array.size(_mark_low_lines) > mark_max_signals
+        line.delete(array.shift(_mark_low_lines))
+    while array.size(_mark_mid_lines) > mark_max_signals
+        line.delete(array.shift(_mark_mid_lines))
+    while array.size(_mark_boxes) > mark_max_signals
+        box.delete(array.shift(_mark_boxes))
+
+    _mark_prev_high_line := _new_high_line
+    _mark_prev_low_line  := _new_low_line
+    _mark_prev_mid_line  := _new_mid_line
+    _mark_prev_box       := _new_box
+
+    // Price labels at high / low of signal candle
+    if show_mark_labels
+        _lbl_h_txt = buy_signal  ? "H " + str.tostring(_sig_high, format.mintick) :
+                                   "H " + str.tostring(_sig_high, format.mintick)
+        _lbl_l_txt = sell_signal ? "L " + str.tostring(_sig_low,  format.mintick) :
+                                   "L " + str.tostring(_sig_low,  format.mintick)
+        _lbl_h = label.new(bar_index, _sig_high + _dynamic_label_offset, _lbl_h_txt,
+             color=color.new(color.black, 100), textcolor=_sig_col,
+             style=label.style_label_down, size=size.tiny)
+        _lbl_l = label.new(bar_index, _sig_low  - _dynamic_label_offset, _lbl_l_txt,
+             color=color.new(color.black, 100), textcolor=_sig_col,
+             style=label.style_label_up,   size=size.tiny)
+        array.push(_mark_labels, _lbl_h)
+        array.push(_mark_labels, _lbl_l)
+        while array.size(_mark_labels) > mark_max_signals * 2
+            label.delete(array.shift(_mark_labels))
+
+    // Initialize real-time points label for the new signal
+    if show_pts_labels
+        _active_pts_sig_type  := buy_signal ? 1 : -1
+        _active_pts_start_bar := bar_index
+        _active_pts_entry_ref := pts_ref_source == "Signal Candle High/Low" ? (buy_signal ? _sig_high : _sig_low) : close
+
+        // For buy signals below the buy lines; for sell signals above the sell lines
+        float _init_y         = buy_signal ? (_sig_low - _dynamic_label_offset) : (_sig_high + _dynamic_label_offset)
+        _active_pts_line_y    := _init_y
+
+        string _lbl_style_choice = buy_signal ? label.style_label_up : label.style_label_down
+        color  _init_bg          = color.new(color.black, 20)
+        if pts_lbl_style == "Solid Badge (Green/Red)"
+            _init_bg := color.rgb(50, 50, 60)
+        else if pts_lbl_style == "Transparent Background"
+            _init_bg := color.new(color.black, 100)
+        color  _init_fg          = buy_signal ? color.rgb(0, 255, 8) : color.rgb(255, 0, 0)
+
+        _active_pts_lbl := label.new(
+             x         = bar_index,
+             y         = _init_y,
+             text      = "0.0" + (show_pts_unit ? " pts" : ""),
+             xloc      = xloc.bar_index,
+             color     = _init_bg,
+             textcolor = _init_fg,
+             style     = _lbl_style_choice,
+             size      = _get_label_size(pts_lbl_size_str))
+
+// Keep active box/lines extended to current bar
+if not na(_mark_prev_box)
+    box.set_right(_mark_prev_box, bar_index)
+
+// ── Real-Time Update of Active Points Label ──────────────────────────────
+if show_pts_labels and not na(_active_pts_lbl)
+    // On the candle following the signal, if using Next Open, lock in open
+    if bar_index == _active_pts_start_bar + 1 and pts_ref_source == "Signal Close / Next Open"
+        _active_pts_entry_ref := open
+
+    float _curr_price = close
+    float _curr_diff  = _curr_price - _active_pts_entry_ref
+    if pts_calc_mode == "Trade P&L"
+        _curr_diff := _active_pts_sig_type == 1 ? (_curr_price - _active_pts_entry_ref) : (_active_pts_entry_ref - _curr_price)
+
+    string _sign = _curr_diff > 0 ? "+" : ""
+    string _txt  = _sign + _format_pts(_curr_diff, pts_decimals) + (show_pts_unit ? " pts" : "")
+    color  _col  = _curr_diff >= 0 ? color.rgb(0, 255, 8) : color.rgb(255, 80, 80)
+
+    label.set_text(_active_pts_lbl, _txt)
+    label.set_y(_active_pts_lbl, _active_pts_line_y)
+
+    if pts_lbl_style == "Colored Text / Dark Background"
+        label.set_textcolor(_active_pts_lbl, _col)
+        label.set_color(_active_pts_lbl, color.new(color.black, 20))
+    else if pts_lbl_style == "Solid Badge (Green/Red)"
+        label.set_color(_active_pts_lbl, _curr_diff >= 0 ? color.rgb(0, 160, 40) : color.rgb(200, 40, 40))
+        label.set_textcolor(_active_pts_lbl, color.white)
+    else
+        label.set_textcolor(_active_pts_lbl, _col)
+        label.set_color(_active_pts_lbl, color.new(color.black, 100))
+
+    if pts_lbl_pos == "Right (Real-Time End)"
+        label.set_x(_active_pts_lbl, bar_index)
+    else if pts_lbl_pos == "Center" and not na(_active_pts_start_bar)
+        label.set_x(_active_pts_lbl, math.round(math.avg(_active_pts_start_bar, bar_index)))
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Points Summary Table
+// ─────────────────────────────────────────────────────────────────────────────
+
+var table pts_tbl = table.new(
+     _get_table_pos(tbl_pos_str), 2, 4,
+     bgcolor=color.rgb(15, 17, 28, 10), border_color=color.rgb(60, 60, 80), border_width=1)
+
+if barstate.islast and show_pts_table
+    _tsize = _get_tbl_text_size(tbl_size_str)
+
+    float _active_diff = 0.0
+    if not na(_active_pts_lbl)
+        _active_diff := close - _active_pts_entry_ref
+        if pts_calc_mode == "Trade P&L"
+            _active_diff := _active_pts_sig_type == 1 ? (close - _active_pts_entry_ref) : (_active_pts_entry_ref - close)
+
+    float _disp_bull_pts = total_bull_pts + (_active_pts_sig_type == 1 ? _active_diff : 0.0)
+    float _disp_bear_pts = total_bear_pts + (_active_pts_sig_type == -1 ? _active_diff : 0.0)
+
+    // Format Bullish Points
+    string _bull_sign = _disp_bull_pts > 0 ? "+" : ""
+    string _bull_txt  = _bull_sign + _format_pts(_disp_bull_pts, pts_decimals) + (show_pts_unit ? " pts" : "")
+    color  _bull_col  = color.gray
+    if total_bull_trades > 0 or _active_pts_sig_type == 1
+        _bull_col := _disp_bull_pts >= 0 ? color.rgb(0, 255, 8) : color.rgb(255, 80, 80)
+
+    // Format Bearish Points
+    string _bear_sign = _disp_bear_pts > 0 ? "+" : ""
+    string _bear_txt  = _bear_sign + _format_pts(_disp_bear_pts, pts_decimals) + (show_pts_unit ? " pts" : "")
+    color  _bear_col  = color.gray
+    if total_bear_trades > 0 or _active_pts_sig_type == -1
+        _bear_col := _disp_bear_pts >= 0 ? color.rgb(0, 255, 8) : color.rgb(255, 80, 80)
+
+    // Active Signal Status
+    string _active_txt = "Flat"
+    color  _active_col = color.gray
+    if not na(_active_pts_lbl)
+        _active_txt := (_active_diff > 0 ? "+" : "") + _format_pts(_active_diff, pts_decimals) + (_active_pts_sig_type == 1 ? " (BUY)" : " (SELL)")
+        _active_col := _active_diff >= 0 ? color.rgb(0, 255, 8) : color.rgb(255, 80, 80)
+
+    // Header Title reflects scope
+    string _tbl_title = pts_session_scope == "Current Day / Session" ? "Session Points" : "Points Summary"
+    table.cell(pts_tbl, 0, 0, _tbl_title,       text_color=color.white, text_size=_tsize, bgcolor=color.rgb(30, 32, 50))
+    table.cell(pts_tbl, 1, 0, "Points",         text_color=color.gray,  text_size=_tsize, bgcolor=color.rgb(30, 32, 50))
+
+    // Bullish Points
+    table.cell(pts_tbl, 0, 1, "Bullish Points", text_color=color.rgb(0, 255, 8), text_size=_tsize)
+    table.cell(pts_tbl, 1, 1, _bull_txt,        text_color=_bull_col,            text_size=_tsize)
+
+    // Bearish Points
+    table.cell(pts_tbl, 0, 2, "Bearish Points", text_color=color.rgb(255, 80, 80), text_size=_tsize)
+    table.cell(pts_tbl, 1, 2, _bear_txt,        text_color=_bear_col,              text_size=_tsize)
+
+    // Active Signal Status
+    table.cell(pts_tbl, 0, 3, "Active Signal",  text_color=color.gray,    text_size=_tsize)
+    table.cell(pts_tbl, 1, 3, _active_txt,      text_color=_active_col,   text_size=_tsize)
